@@ -1,0 +1,1516 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Award,
+  BookOpen,
+  CheckCircle2,
+  Dices,
+  Heart,
+  Lock,
+  Minus,
+  Plus,
+  Save,
+  Search,
+  Shield,
+  Sparkles,
+  Swords,
+} from "lucide-react";
+import { D20Logo } from "@/components/comum/D20Logo";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import type { RegraSrdBasica } from "@/data/srdBasico";
+import {
+  PERICIAS_SRD_35,
+  obterPericiasDeClasse,
+} from "@/data/periciasBase";
+import { MAGIAS_SRD_35 } from "@/data/magiasSrd";
+import {
+  TALENTOS_SRD_35,
+  calcularTalentosBonusClasseNivel1,
+  validarPreRequisitosTalento,
+} from "@/data/talentosSrd";
+
+type TamanhoDnd =
+  | "miudo"
+  | "diminuto"
+  | "minimo"
+  | "pequeno"
+  | "medio"
+  | "grande"
+  | "enorme"
+  | "imensuravel"
+  | "colossal";
+
+type ChaveAtributo =
+  | "forca"
+  | "destreza"
+  | "constituicao"
+  | "inteligencia"
+  | "sabedoria"
+  | "carisma";
+
+interface CampanhaOpcao {
+  id: string;
+  nome: string;
+}
+
+const ATRIBUTOS_META: Array<{
+  chave: ChaveAtributo;
+  sigla: string;
+  nome: string;
+}> = [
+  { chave: "forca", sigla: "FOR", nome: "Força" },
+  { chave: "destreza", sigla: "DES", nome: "Destreza" },
+  { chave: "constituicao", sigla: "CON", nome: "Constituição" },
+  { chave: "inteligencia", sigla: "INT", nome: "Inteligência" },
+  { chave: "sabedoria", sigla: "SAB", nome: "Sabedoria" },
+  { chave: "carisma", sigla: "CAR", nome: "Carisma" },
+];
+
+const TENDENCIAS = [
+  "Leal e Bom",
+  "Neutro e Bom",
+  "Caótico e Bom",
+  "Leal e Neutro",
+  "Neutro",
+  "Caótico e Neutro",
+  "Leal e Mau",
+  "Neutro e Mau",
+  "Caótico e Mau",
+];
+
+const TAMANHOS: Array<{ valor: TamanhoDnd; label: string; modCa: number }> = [
+  { valor: "miudo", label: "Miúdo", modCa: 8 },
+  { valor: "diminuto", label: "Diminuto", modCa: 4 },
+  { valor: "minimo", label: "Mínimo", modCa: 2 },
+  { valor: "pequeno", label: "Pequeno", modCa: 1 },
+  { valor: "medio", label: "Médio", modCa: 0 },
+  { valor: "grande", label: "Grande", modCa: -1 },
+  { valor: "enorme", label: "Enorme", modCa: -2 },
+  { valor: "imensuravel", label: "Imensurável", modCa: -4 },
+  { valor: "colossal", label: "Colossal", modCa: -8 },
+];
+
+function calcularModificador(valor: number): number {
+  return Math.floor((valor - 10) / 2);
+}
+
+function formatarMod(valor: number): string {
+  return valor >= 0 ? `+${valor}` : `${valor}`;
+}
+
+function rolar4d6DescartaMenor(): number {
+  const dados = Array.from(
+    { length: 4 },
+    () => Math.floor(Math.random() * 6) + 1
+  );
+  dados.sort((a, b) => a - b);
+  return dados[1] + dados[2] + dados[3];
+}
+
+export function NovoPersonagemScreen() {
+  const router = useRouter();
+
+  const [carregando, setCarregando] = useState(true);
+  const [salvando, setSalvando] = useState(false);
+  const [usuarioId, setUsuarioId] = useState<string | null>(null);
+
+  const [campanhas, setCampanhas] = useState<CampanhaOpcao[]>([]);
+  const [racas, setRacas] = useState<RegraSrdBasica[]>([]);
+  const [classes, setClasses] = useState<RegraSrdBasica[]>([]);
+  const [magiasBanco, setMagiasBanco] = useState<RegraSrdBasica[]>([]);
+  const [talentosBanco, setTalentosBanco] = useState<RegraSrdBasica[]>([]);
+
+  // Perícias, Talentos e Magias selecionadas na criação (Nível 1)
+  const [graduacoes, setGraduacoes] = useState<Record<string, number>>({});
+  const [filtroPericias, setFiltroPericias] = useState<"classe" | "todas">(
+    "classe"
+  );
+  const [buscaPericia, setBuscaPericia] = useState("");
+  const [talentosSelecionados, setTalentosSelecionados] = useState<string[]>(
+    []
+  );
+  const [filtroTalentos, setFiltroTalentos] = useState<"elegiveis" | "todos">(
+    "elegiveis"
+  );
+  const [buscaTalento, setBuscaTalento] = useState("");
+  const [magiasSelecionadas, setMagiasSelecionadas] = useState<string[]>([]);
+  const [buscaMagia, setBuscaMagia] = useState("");
+
+  // Estado do formulário (espelhando public.personagens)
+  const [nome, setNome] = useState("");
+  const [jogadorNome, setJogadorNome] = useState("");
+  const [campanhaId, setCampanhaId] = useState("");
+  const [tendencia, setTendencia] = useState("Neutro");
+  const [racaId, setRacaId] = useState("");
+  const [classeId, setClasseId] = useState("");
+  const [tamanho, setTamanho] = useState<TamanhoDnd>("medio");
+  const [usarBbaFracionario, setUsarBbaFracionario] = useState(false);
+
+  const [atributosBase, setAtributosBase] = useState<
+    Record<ChaveAtributo, number>
+  >({
+    forca: 10,
+    destreza: 10,
+    constituicao: 10,
+    inteligencia: 10,
+    sabedoria: 10,
+    carisma: 10,
+  });
+
+  const [feedback, setFeedback] = useState<{
+    tipo: "sucesso" | "erro";
+    texto: string;
+  } | null>(null);
+
+  const carregarContexto = useCallback(async () => {
+    setCarregando(true);
+
+    if (!isSupabaseConfigured) {
+      setCarregando(false);
+      return;
+    }
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      router.replace("/d20/login");
+      return;
+    }
+
+    setUsuarioId(user.id);
+
+    const [perfilRes, campanhasRes, regrasRes] = await Promise.all([
+      supabase
+        .from("perfis")
+        .select("nome_exibicao")
+        .eq("id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("campanhas")
+        .select("id, nome")
+        .is("deletado_em", null)
+        .order("nome", { ascending: true }),
+      supabase
+        .from("regras_compendio")
+        .select("id, slug_canonico, tipo, nome_pt, nome_en, livro_origem, escopo, regra_json")
+        .in("tipo", ["raca", "classe", "magia", "talento"])
+        .is("deletado_em", null)
+        .order("nome_pt", { ascending: true }),
+    ]);
+
+    const nomePadrao =
+      perfilRes.data?.nome_exibicao ||
+      (user.user_metadata?.nome_exibicao as string | undefined) ||
+      user.email?.split("@")[0] ||
+      "Jogador";
+    setJogadorNome((prev) => prev || nomePadrao);
+
+    setCampanhas((campanhasRes.data as CampanhaOpcao[] | null) ?? []);
+
+    const regrasBanco = (regrasRes.data as RegraSrdBasica[] | null) ?? [];
+    const racasBanco = regrasBanco.filter((r) => r.tipo === "raca");
+    const classesBanco = regrasBanco.filter((r) => r.tipo === "classe");
+    const magias = regrasBanco.filter((r) => r.tipo === "magia");
+    const talentos = regrasBanco.filter((r) => r.tipo === "talento");
+
+    setRacas(racasBanco);
+    setClasses(classesBanco);
+    setMagiasBanco(magias);
+    setTalentosBanco(talentos);
+
+    if (racasBanco.length > 0) {
+      setRacaId(racasBanco[0].id);
+      if (racasBanco[0].regra_json?.tamanho) {
+        setTamanho(racasBanco[0].regra_json.tamanho);
+      }
+    } else {
+      setRacaId("");
+    }
+
+    if (classesBanco.length > 0) {
+      setClasseId(classesBanco[0].id);
+    } else {
+      setClasseId("");
+    }
+
+    setCarregando(false);
+  }, [router]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void carregarContexto();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [carregarContexto]);
+
+  const racaSelecionada = useMemo(
+    () => racas.find((r) => r.id === racaId) ?? racas[0],
+    [racas, racaId]
+  );
+
+  const classeSelecionada = useMemo(
+    () => classes.find((c) => c.id === classeId) ?? classes[0],
+    [classes, classeId]
+  );
+
+  // Perícias de classe (do banco ou referência SRD 3.5)
+  const periciasDaClasseSet = useMemo(
+    () =>
+      obterPericiasDeClasse(
+        classeSelecionada?.nome_pt,
+        classeSelecionada?.slug_canonico,
+        classeSelecionada?.regra_json?.pericias_de_classe
+      ),
+    [classeSelecionada]
+  );
+
+  // Verifica se a classe conjura no nível 1 (nivel_conjurador_inicio <= 1)
+  const ehConjuradorNivel1 = useMemo(() => {
+    if (!classeSelecionada) return false;
+    const nivelInicio = classeSelecionada.regra_json?.nivel_conjurador_inicio;
+    if (typeof nivelInicio === "number") {
+      return nivelInicio <= 1;
+    }
+    if (classeSelecionada.regra_json?.atributo_conjuracao) {
+      const norm = `${classeSelecionada.nome_pt} ${classeSelecionada.slug_canonico}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      if (norm.includes("paladino") || norm.includes("ranger")) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }, [classeSelecionada]);
+
+  // Soma as magias da API (regras_compendio) com o catálogo SRD 3.5 (sem duplicar)
+  const todasMagiasUnificadas = useMemo(() => {
+    const resultado = [...magiasBanco];
+    const slugs = new Set(magiasBanco.map((m) => m.slug_canonico));
+    const nomes = new Set(
+      magiasBanco.map((m) => m.nome_pt.trim().toLowerCase())
+    );
+
+    for (const magiaSrd of MAGIAS_SRD_35) {
+      if (
+        !slugs.has(magiaSrd.slug_canonico) &&
+        !nomes.has(magiaSrd.nome_pt.trim().toLowerCase())
+      ) {
+        resultado.push(magiaSrd);
+      }
+    }
+
+    return resultado.sort((a, b) => {
+      const ca = a.regra_json?.circulo ?? 0;
+      const cb = b.regra_json?.circulo ?? 0;
+      if (ca !== cb) return ca - cb;
+      return a.nome_pt.localeCompare(b.nome_pt);
+    });
+  }, [magiasBanco]);
+
+  // Magias disponíveis no nível 1 (círculo 0 e 1) somando API + SRD 3.5
+  const magiasDisponiveis = useMemo(() => {
+    if (!ehConjuradorNivel1 || !classeSelecionada) return [];
+
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+    const classeNomeNorm = norm(classeSelecionada.nome_pt);
+    const classeSlugNorm = norm(classeSelecionada.slug_canonico);
+
+    return todasMagiasUnificadas.filter((m) => {
+      const json = m.regra_json;
+      const circulo = typeof json?.circulo === "number" ? json.circulo : null;
+
+      // Se a magia informar circulo_por_classe, valida pela classe atual
+      if (json?.circulo_por_classe && typeof json.circulo_por_classe === "object") {
+        const entrada = Object.entries(json.circulo_por_classe).find(([k]) => {
+          const kn = norm(k);
+          return (
+            classeNomeNorm.includes(kn) ||
+            classeSlugNorm.includes(kn) ||
+            kn.includes(classeNomeNorm)
+          );
+        });
+        if (!entrada) return false;
+        return entrada[1] <= 1;
+      }
+
+      // Se a magia informar lista de classes, filtra pela classe atual
+      if (Array.isArray(json?.classes) && json.classes.length > 0) {
+        const pertence = json.classes.some((c) => {
+          const cn = norm(c);
+          return (
+            classeNomeNorm.includes(cn) ||
+            classeSlugNorm.includes(cn) ||
+            cn.includes(classeNomeNorm)
+          );
+        });
+        if (!pertence) return false;
+      }
+
+      // Nível 1 conjura círculos 0 e 1
+      return circulo === null || circulo <= 1;
+    });
+  }, [ehConjuradorNivel1, classeSelecionada, todasMagiasUnificadas]);
+
+  // Modificadores raciais nos atributos
+  const modsRaciais = useMemo(() => {
+    const mapa: Record<ChaveAtributo, number> = {
+      forca: 0,
+      destreza: 0,
+      constituicao: 0,
+      inteligencia: 0,
+      sabedoria: 0,
+      carisma: 0,
+    };
+
+    const mods = racaSelecionada?.regra_json?.modificadores ?? [];
+    for (const m of mods) {
+      if (m.alvo.startsWith("atributo.")) {
+        const chave = m.alvo.replace("atributo.", "") as ChaveAtributo;
+        const val = Number(m.formula);
+        if (chave in mapa && !Number.isNaN(val)) {
+          mapa[chave] += val;
+        }
+      }
+    }
+    return mapa;
+  }, [racaSelecionada]);
+
+  // Cálculos derivados em tempo real (Nível 1 - D&D 3.5)
+  const resumoCalculado = useMemo(() => {
+    const totais: Record<ChaveAtributo, number> = {
+      forca: atributosBase.forca + modsRaciais.forca,
+      destreza: atributosBase.destreza + modsRaciais.destreza,
+      constituicao: atributosBase.constituicao + modsRaciais.constituicao,
+      inteligencia: atributosBase.inteligencia + modsRaciais.inteligencia,
+      sabedoria: atributosBase.sabedoria + modsRaciais.sabedoria,
+      carisma: atributosBase.carisma + modsRaciais.carisma,
+    };
+
+    const modFor = calcularModificador(totais.forca);
+    const modDes = calcularModificador(totais.destreza);
+    const modCon = calcularModificador(totais.constituicao);
+    const modInt = calcularModificador(totais.inteligencia);
+    const modSab = calcularModificador(totais.sabedoria);
+    const modCar = calcularModificador(totais.carisma);
+
+    const dadoVida = classeSelecionada?.regra_json?.dado_vida ?? 8;
+    const taxaBba = classeSelecionada?.regra_json?.taxa_bba ?? 1.0;
+    const bba = Math.floor(1 * taxaBba);
+
+    const pvMaximo = Math.max(1, dadoVida + modCon);
+    const modTamanho =
+      TAMANHOS.find((t) => t.valor === tamanho)?.modCa ?? 0;
+    const caBase = 10 + modDes + modTamanho;
+
+    const fortBase =
+      classeSelecionada?.regra_json?.tr_fortitude === "bom" ? 2 : 0;
+    const refBase =
+      classeSelecionada?.regra_json?.tr_reflexos === "bom" ? 2 : 0;
+    const vonBase =
+      classeSelecionada?.regra_json?.tr_vontade === "bom" ? 2 : 0;
+
+    const pontosClasse =
+      classeSelecionada?.regra_json?.pontos_pericia_por_nivel ?? 2;
+    const bonusRacaPericia =
+      racaSelecionada?.regra_json?.pontos_pericia_extra_nivel_1 ?? 0;
+    const pontosPericiaNivel1 =
+      Math.max(1, pontosClasse + modInt) * 4 + bonusRacaPericia;
+
+    return {
+      totais,
+      mods: {
+        forca: modFor,
+        destreza: modDes,
+        constituicao: modCon,
+        inteligencia: modInt,
+        sabedoria: modSab,
+        carisma: modCar,
+      },
+      dadoVida,
+      pvMaximo,
+      bba,
+      caBase,
+      iniciativa: modDes,
+      fortitude: fortBase + modCon,
+      reflexos: refBase + modDes,
+      vontade: vonBase + modSab,
+      pontosPericiaNivel1,
+      deslocamento: racaSelecionada?.regra_json?.deslocamento_metros ?? 9,
+    };
+  }, [atributosBase, modsRaciais, classeSelecionada, racaSelecionada, tamanho]);
+
+  const pontosGastos = useMemo(() => {
+    let total = 0;
+    for (const [periciaId, grad] of Object.entries(graduacoes)) {
+      if (grad > 0) {
+        const custoPorGrad = periciasDaClasseSet.has(periciaId) ? 1 : 2;
+        total += grad * custoPorGrad;
+      }
+    }
+    return total;
+  }, [graduacoes, periciasDaClasseSet]);
+
+  const pontosRestantes = resumoCalculado.pontosPericiaNivel1 - pontosGastos;
+
+  const periciasFiltradas = useMemo(() => {
+    const termo = buscaPericia.trim().toLowerCase();
+    return PERICIAS_SRD_35.filter((p) => {
+      if (filtroPericias === "classe" && !periciasDaClasseSet.has(p.id)) {
+        return false;
+      }
+      if (termo && !p.nome.toLowerCase().includes(termo)) {
+        return false;
+      }
+      return true;
+    });
+  }, [filtroPericias, buscaPericia, periciasDaClasseSet]);
+
+  const alterarGraduacao = (periciaId: string, delta: number) => {
+    const ehClasse = periciasDaClasseSet.has(periciaId);
+    const teto = ehClasse ? 4 : 2; // Nível 1: classe = nv+3 (4), cruzada = (nv+3)/2 (2)
+    const custo = ehClasse ? 1 : 2;
+
+    setGraduacoes((prev) => {
+      const atual = prev[periciaId] ?? 0;
+      const proximo = atual + delta;
+      if (proximo < 0 || proximo > teto) return prev;
+      if (delta > 0 && pontosRestantes < custo) return prev;
+      if (proximo === 0) {
+        const copia = { ...prev };
+        delete copia[periciaId];
+        return copia;
+      }
+      return { ...prev, [periciaId]: proximo };
+    });
+  };
+
+  // Soma talentos da API (regras_compendio) com o catálogo SRD 3.5 (sem duplicar)
+  const todosTalentosUnificados = useMemo(() => {
+    const resultado = [...talentosBanco];
+    const slugs = new Set(talentosBanco.map((t) => t.slug_canonico));
+    const nomes = new Set(
+      talentosBanco.map((t) => t.nome_pt.trim().toLowerCase())
+    );
+
+    for (const talentoSrd of TALENTOS_SRD_35) {
+      if (
+        !slugs.has(talentoSrd.slug_canonico) &&
+        !nomes.has(talentoSrd.nome_pt.trim().toLowerCase())
+      ) {
+        resultado.push(talentoSrd);
+      }
+    }
+
+    return resultado.sort((a, b) => a.nome_pt.localeCompare(b.nome_pt));
+  }, [talentosBanco]);
+
+  // Quantidade de talentos no nível 1: 1 (nível 1) + bônus racial (ex: Humano) + bônus de classe (ex: Guerreiro)
+  const talentosPorOrigem = useMemo(() => {
+    const baseNivel1 = 1;
+    const bonusRaca = racaSelecionada?.regra_json?.talento_extra_nivel_1
+      ? 1
+      : 0;
+    const bonusClasse = calcularTalentosBonusClasseNivel1(classeSelecionada);
+    return {
+      baseNivel1,
+      bonusRaca,
+      bonusClasse,
+      total: baseNivel1 + bonusRaca + bonusClasse,
+    };
+  }, [racaSelecionada, classeSelecionada]);
+
+  const toggleMagia = (magiaId: string) => {
+    setMagiasSelecionadas((prev) =>
+      prev.includes(magiaId)
+        ? prev.filter((id) => id !== magiaId)
+        : [...prev, magiaId]
+    );
+  };
+
+  const toggleTalento = (talentoId: string, elegivel: boolean) => {
+    setTalentosSelecionados((prev) => {
+      if (prev.includes(talentoId)) {
+        return prev.filter((id) => id !== talentoId);
+      }
+      if (!elegivel || prev.length >= talentosPorOrigem.total) {
+        return prev;
+      }
+      return [...prev, talentoId];
+    });
+  };
+
+  const talentosComValidacao = useMemo(() => {
+    const selecionadosObjs = todosTalentosUnificados.filter((t) =>
+      talentosSelecionados.includes(t.id)
+    );
+    const slugsSet = new Set(
+      selecionadosObjs.map((t) => t.slug_canonico.toLowerCase())
+    );
+    const nomesSet = new Set(
+      selecionadosObjs.map((t) => t.nome_pt.toLowerCase())
+    );
+
+    const ctx = {
+      nivelPersonagem: 1,
+      bba: resumoCalculado.bba,
+      atributosTotais: resumoCalculado.totais,
+      graduacoes,
+      talentosEscolhidosSlugs: slugsSet,
+      talentosEscolhidosNomes: nomesSet,
+      ehConjurador: ehConjuradorNivel1,
+    };
+
+    const termo = buscaTalento.trim().toLowerCase();
+
+    return todosTalentosUnificados
+      .map((talento) => {
+        const validacao = validarPreRequisitosTalento(
+          talento.regra_json?.pre_requisitos,
+          ctx
+        );
+        return { talento, ...validacao };
+      })
+      .filter((item) => {
+        if (
+          filtroTalentos === "elegiveis" &&
+          !item.atendido &&
+          !talentosSelecionados.includes(item.talento.id)
+        ) {
+          return false;
+        }
+        if (
+          termo &&
+          !item.talento.nome_pt.toLowerCase().includes(termo) &&
+          !item.talento.nome_en.toLowerCase().includes(termo)
+        ) {
+          return false;
+        }
+        return true;
+      });
+  }, [
+    todosTalentosUnificados,
+    talentosSelecionados,
+    resumoCalculado.bba,
+    resumoCalculado.totais,
+    graduacoes,
+    ehConjuradorNivel1,
+    filtroTalentos,
+    buscaTalento,
+  ]);
+
+  const handleTrocarRaca = (novoId: string) => {
+    setRacaId(novoId);
+    setTalentosSelecionados([]);
+    const encontrada = racas.find((r) => r.id === novoId);
+    if (encontrada?.regra_json?.tamanho) {
+      setTamanho(encontrada.regra_json.tamanho);
+    }
+  };
+
+  const alterarAtributo = (chave: ChaveAtributo, delta: number) => {
+    setAtributosBase((prev) => ({
+      ...prev,
+      [chave]: Math.min(30, Math.max(3, prev[chave] + delta)),
+    }));
+  };
+
+  const aplicarPadraoElite = () => {
+    setAtributosBase({
+      forca: 15,
+      destreza: 14,
+      constituicao: 13,
+      inteligencia: 12,
+      sabedoria: 10,
+      carisma: 8,
+    });
+  };
+
+  const rolarTodosAtributos = () => {
+    setAtributosBase({
+      forca: rolar4d6DescartaMenor(),
+      destreza: rolar4d6DescartaMenor(),
+      constituicao: rolar4d6DescartaMenor(),
+      inteligencia: rolar4d6DescartaMenor(),
+      sabedoria: rolar4d6DescartaMenor(),
+      carisma: rolar4d6DescartaMenor(),
+    });
+  };
+
+  const handleSalvar = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!usuarioId) {
+      setFeedback({
+        tipo: "erro",
+        texto: "Faça login para salvar o personagem no banco.",
+      });
+      return;
+    }
+
+    if (!racaId || !classeId) {
+      setFeedback({
+        tipo: "erro",
+        texto:
+          "Selecione uma raça e uma classe cadastradas em regras_compendio.",
+      });
+      return;
+    }
+
+    setSalvando(true);
+    setFeedback(null);
+
+    const grimoriosPayload =
+      ehConjuradorNivel1 && classeSelecionada && magiasSelecionadas.length > 0
+        ? [
+            {
+              classe_id: classeId,
+              nome_grimorio: `Grimório de ${classeSelecionada.nome_pt}`,
+              magias_conhecidas: {
+                circulo_0: magiasSelecionadas.filter((id) => {
+                  const m = todasMagiasUnificadas.find((x) => x.id === id);
+                  return (m?.regra_json?.circulo ?? 0) === 0;
+                }),
+                circulo_1: magiasSelecionadas.filter((id) => {
+                  const m = todasMagiasUnificadas.find((x) => x.id === id);
+                  return (m?.regra_json?.circulo ?? 1) === 1;
+                }),
+              },
+            },
+          ]
+        : [];
+
+    const talentosEscolhidosPayload = talentosSelecionados.map((id, idx) => {
+      let origem = "nivel_1";
+      if (idx === 1 && talentosPorOrigem.bonusRaca > 0) {
+        origem = "raca";
+      } else if (idx >= 1 + talentosPorOrigem.bonusRaca) {
+        origem = "classe";
+      }
+      return { origem, talento_id: id };
+    });
+
+    const payload = {
+      usuario_id: usuarioId,
+      campanha_id: campanhaId || null,
+      nome: nome.trim(),
+      jogador_nome: jogadorNome.trim() || "Jogador",
+      tendencia,
+      tamanho,
+      raca_id: racaId,
+      atributos_base: atributosBase,
+      niveis: [
+        {
+          nivel_personagem: 1,
+          classe_id: classeId,
+          nivel_na_classe: 1,
+          pv_rolado: resumoCalculado.dadoVida,
+          melhoria_atributo: null,
+          graduacoes_gastas: graduacoes,
+          talentos_escolhidos: talentosEscolhidosPayload,
+          habilidades_ganhas_ids: [],
+        },
+      ],
+      grimorios: grimoriosPayload,
+      espacos_magia: [],
+      inventario: [],
+      estado_batalha: {
+        pv_atual: resumoCalculado.pvMaximo,
+        pv_temporario: 0,
+        dano_nao_letal: 0,
+        efeitos_ativos: [],
+      },
+      configuracoes: {
+        usar_bba_fracionario: usarBbaFracionario,
+      },
+      atualizado_em: Date.now(),
+    };
+
+    const { error } = await supabase.from("personagens").insert(payload);
+
+    setSalvando(false);
+
+    if (error) {
+      setFeedback({
+        tipo: "erro",
+        texto: `Não foi possível salvar o personagem: ${error.message}`,
+      });
+      return;
+    }
+
+    router.push("/d20");
+  };
+
+  return (
+    <div className="safe-area-inset min-h-screen w-full bg-black text-white">
+      {/* Header */}
+      <header className="sticky top-0 z-30 w-full border-b border-[#202026] bg-black/90 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/d20"
+              aria-label="Voltar para a Home"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-800 bg-[#09090b] text-zinc-300 transition-colors hover:border-[#f40034]/50 hover:text-white"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+            <D20Logo size={32} value={20} />
+            <span className="h-5 w-px bg-zinc-800" aria-hidden="true" />
+            <h1 className="text-sm font-bold tracking-tight text-white sm:text-base">
+              Novo Personagem
+            </h1>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-7xl px-4 pb-16 pt-6 sm:px-6 lg:px-8">
+        <form
+          onSubmit={handleSalvar}
+          className="grid grid-cols-1 gap-6 lg:grid-cols-12"
+        >
+          {/* COLUNA PRINCIPAL (Formulário) */}
+          <div className="space-y-6 lg:col-span-8">
+            {/* 1. Identidade */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <h2 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                1. Identidade
+              </h2>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="nome"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Nome do Personagem *
+                  </label>
+                  <input
+                    id="nome"
+                    type="text"
+                    required
+                    value={nome}
+                    onChange={(e) => setNome(e.target.value)}
+                    placeholder="Ex: Valen, o Lâmina"
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="jogadorNome"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Nome do Jogador *
+                  </label>
+                  <input
+                    id="jogadorNome"
+                    type="text"
+                    required
+                    value={jogadorNome}
+                    onChange={(e) => setJogadorNome(e.target.value)}
+                    placeholder="Seu nome"
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="campanha"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Campanha (Pasta)
+                  </label>
+                  <select
+                    id="campanha"
+                    value={campanhaId}
+                    onChange={(e) => setCampanhaId(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    <option value="">Personagens Avulsos (sem campanha)</option>
+                    {campanhas.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="tendencia"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Tendência
+                  </label>
+                  <select
+                    id="tendencia"
+                    value={tendencia}
+                    onChange={(e) => setTendencia(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    {TENDENCIAS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            {/* 2. Raça & Classe Inicial (Nível 1) */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <h2 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                2. Raça &amp; Classe Inicial (Nível 1)
+              </h2>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="raca"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Raça
+                  </label>
+                  <select
+                    id="raca"
+                    value={racaId}
+                    onChange={(e) => handleTrocarRaca(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    {racas.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.nome_pt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="classe"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Classe Base (Nível 1)
+                  </label>
+                  <select
+                    id="classe"
+                    value={classeId}
+                    onChange={(e) => {
+                      setClasseId(e.target.value);
+                      setGraduacoes({});
+                      setTalentosSelecionados([]);
+                      setMagiasSelecionadas([]);
+                    }}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome_pt} (d{c.regra_json?.dado_vida ?? 8})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="tamanho"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Tamanho
+                  </label>
+                  <select
+                    id="tamanho"
+                    value={tamanho}
+                    onChange={(e) => setTamanho(e.target.value as TamanhoDnd)}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    {TAMANHOS.map((t) => (
+                      <option key={t.valor} value={t.valor}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {racaSelecionada?.regra_json?.descricao && (
+                <p className="mt-3 rounded-xl border border-zinc-800/80 bg-black/50 px-3.5 py-2.5 text-xs text-zinc-400">
+                  <span className="font-semibold text-zinc-200">
+                    {racaSelecionada.nome_pt}:
+                  </span>{" "}
+                  {racaSelecionada.regra_json.descricao}
+                </p>
+              )}
+            </section>
+
+            {/* 3. Atributos Base */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                  3. Atributos Base
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={aplicarPadraoElite}
+                    className="flex h-9 items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121216] px-3 text-xs font-medium text-zinc-300 hover:border-[#f40034]/50 hover:text-white cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-[#f40034]" />
+                    <span>Padrão Elite</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={rolarTodosAtributos}
+                    className="flex h-9 items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121216] px-3 text-xs font-medium text-zinc-300 hover:border-[#f40034]/50 hover:text-white cursor-pointer"
+                  >
+                    <Dices className="h-3.5 w-3.5 text-[#f40034]" />
+                    <span>Rolar 4d6</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+                {ATRIBUTOS_META.map(({ chave, sigla, nome: nomeAtrib }) => {
+                  const base = atributosBase[chave];
+                  const racial = modsRaciais[chave];
+                  const total = resumoCalculado.totais[chave];
+                  const mod = resumoCalculado.mods[chave];
+
+                  return (
+                    <div
+                      key={chave}
+                      className="rounded-xl border border-zinc-800/90 bg-[#121216] p-3.5"
+                    >
+                      <div className="mb-2 flex items-center justify-between">
+                        <div>
+                          <span className="font-mono text-xs font-bold text-[#f40034]">
+                            {sigla}
+                          </span>
+                          <span className="ml-1.5 text-xs text-zinc-400">
+                            {nomeAtrib}
+                          </span>
+                        </div>
+                        <span className="rounded-md bg-black px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-white">
+                          {formatarMod(mod)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => alterarAtributo(chave, -1)}
+                          aria-label={`Diminuir ${nomeAtrib}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 hover:text-white cursor-pointer"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+
+                        <div className="text-center">
+                          <div className="font-mono text-xl font-bold tabular-nums text-white">
+                            {total}
+                          </div>
+                          {racial !== 0 && (
+                            <div className="font-mono text-[10px] text-zinc-400">
+                              {base} {racial > 0 ? `+${racial}` : racial} raça
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => alterarAtributo(chave, 1)}
+                          aria-label={`Aumentar ${nomeAtrib}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 hover:text-white cursor-pointer"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 4. Perícias (SRD 3.5) */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                    4. Perícias (Nível 1)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Classe: 1 pt/grad (máx. 4) • Cruzada: 2 pts/grad (máx. 2)
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 px-3 py-1.5 font-mono text-xs font-bold tabular-nums text-white">
+                  Restantes:{" "}
+                  <span className="text-[#f40034]">{pontosRestantes}</span> /{" "}
+                  {resumoCalculado.pontosPericiaNivel1}
+                </div>
+              </div>
+
+              <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="grid grid-cols-2 rounded-xl border border-zinc-800 bg-black p-1 sm:w-56">
+                  <button
+                    type="button"
+                    onClick={() => setFiltroPericias("classe")}
+                    className={`h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      filtroPericias === "classe"
+                        ? "bg-[#f40034] text-white"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Da Classe
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFiltroPericias("todas")}
+                    className={`h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      filtroPericias === "todas"
+                        ? "bg-[#f40034] text-white"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Todas (3.5)
+                  </button>
+                </div>
+
+                <div className="relative flex-1 sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={buscaPericia}
+                    onChange={(e) => setBuscaPericia(e.target.value)}
+                    placeholder="Filtrar perícia..."
+                    className="h-10 w-full rounded-xl border border-zinc-800 bg-[#121216] pl-9 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                {periciasFiltradas.map((pericia) => {
+                  const ehClasse = periciasDaClasseSet.has(pericia.id);
+                  const grad = graduacoes[pericia.id] ?? 0;
+                  const modAtrib = resumoCalculado.mods[pericia.atributo];
+                  const total = grad + modAtrib;
+                  const teto = ehClasse ? 4 : 2;
+                  const custo = ehClasse ? 1 : 2;
+
+                  return (
+                    <div
+                      key={pericia.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-[#121216] px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-xs font-medium text-white sm:text-sm">
+                            {pericia.nome}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${
+                              ehClasse
+                                ? "bg-[#f40034]/15 text-[#ff4d73]"
+                                : "bg-zinc-800 text-zinc-400"
+                            }`}
+                          >
+                            {ehClasse ? "Classe" : "Cruzada"}
+                          </span>
+                        </div>
+                        <p className="font-mono text-[10px] text-zinc-500">
+                          {pericia.atributo.slice(0, 3).toUpperCase()}{" "}
+                          {formatarMod(modAtrib)}
+                          {pericia.apenasTreinada ? " • Treinada" : ""}
+                          {pericia.penalidadeArmadura ? " • Armadura" : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => alterarGraduacao(pericia.id, -1)}
+                          disabled={grad <= 0}
+                          aria-label={`Diminuir graduação em ${pericia.nome}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 disabled:opacity-35 cursor-pointer"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="w-6 text-center font-mono text-xs font-bold tabular-nums text-white">
+                          {grad}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => alterarGraduacao(pericia.id, 1)}
+                          disabled={grad >= teto || pontosRestantes < custo}
+                          aria-label={`Aumentar graduação em ${pericia.nome}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 disabled:opacity-35 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="w-10 text-right font-mono text-xs font-bold tabular-nums text-[#f40034]">
+                          {formatarMod(total)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 5. Talentos (API + SRD 3.5) */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                    <Award className="h-4 w-4" />
+                    <span>5. Talentos (Nível 1)</span>
+                  </h2>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    {talentosPorOrigem.baseNivel1} Nível
+                    {talentosPorOrigem.bonusRaca > 0
+                      ? ` + ${talentosPorOrigem.bonusRaca} ${racaSelecionada?.nome_pt ?? "Raça"}`
+                      : ""}
+                    {talentosPorOrigem.bonusClasse > 0
+                      ? ` + ${talentosPorOrigem.bonusClasse} ${classeSelecionada?.nome_pt ?? "Classe"}`
+                      : ""}{" "}
+                    • Pré-requisitos validados em tempo real (API + SRD 3.5).
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 px-3 py-1.5 font-mono text-xs font-bold tabular-nums text-white">
+                  Restantes:{" "}
+                  <span className="text-[#f40034]">
+                    {Math.max(
+                      0,
+                      talentosPorOrigem.total - talentosSelecionados.length
+                    )}
+                  </span>{" "}
+                  / {talentosPorOrigem.total}
+                </div>
+              </div>
+
+              <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="grid grid-cols-2 rounded-xl border border-zinc-800 bg-black p-1 sm:w-56">
+                  <button
+                    type="button"
+                    onClick={() => setFiltroTalentos("elegiveis")}
+                    className={`h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      filtroTalentos === "elegiveis"
+                        ? "bg-[#f40034] text-white"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Elegíveis
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFiltroTalentos("todos")}
+                    className={`h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      filtroTalentos === "todos"
+                        ? "bg-[#f40034] text-white"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Todos
+                  </button>
+                </div>
+
+                <div className="relative flex-1 sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={buscaTalento}
+                    onChange={(e) => setBuscaTalento(e.target.value)}
+                    placeholder="Buscar talento..."
+                    className="h-10 w-full rounded-xl border border-zinc-800 bg-[#121216] pl-9 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-80 grid grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                {talentosComValidacao.map(({ talento, atendido, faltando }) => {
+                  const marcado = talentosSelecionados.includes(talento.id);
+                  const limiteAtingido =
+                    !marcado &&
+                    talentosSelecionados.length >= talentosPorOrigem.total;
+                  const bloqueado = !marcado && (!atendido || limiteAtingido);
+
+                  return (
+                    <button
+                      key={talento.id}
+                      type="button"
+                      disabled={bloqueado}
+                      onClick={() => toggleTalento(talento.id, atendido)}
+                      className={`flex items-start justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                        marcado
+                          ? "border-[#f40034] bg-[#f40034]/12 text-white cursor-pointer"
+                          : bloqueado
+                            ? "border-zinc-800/60 bg-[#0d0d11] text-zinc-500 opacity-60 cursor-not-allowed"
+                            : "border-zinc-800/80 bg-[#121216] text-zinc-200 hover:border-zinc-700 cursor-pointer"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold">
+                          {talento.nome_pt}
+                        </p>
+                        {talento.regra_json?.descricao && (
+                          <p className="mt-0.5 line-clamp-2 text-[10px] text-zinc-400">
+                            {talento.regra_json.descricao}
+                          </p>
+                        )}
+                        {!atendido && faltando.length > 0 && (
+                          <p className="mt-1 flex items-center gap-1 font-mono text-[10px] text-[#f40034]">
+                            <Lock className="h-3 w-3 shrink-0" />
+                            <span>Requer: {faltando.join(", ")}</span>
+                          </p>
+                        )}
+                      </div>
+                      <span
+                        className={`mt-0.5 h-4 w-4 shrink-0 rounded border ${
+                          marcado
+                            ? "border-[#f40034] bg-[#f40034]"
+                            : "border-zinc-600 bg-black"
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 6. Magias (apenas para conjuradores com nivel_conjurador_inicio <= 1) */}
+            {ehConjuradorNivel1 && (
+              <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                      <BookOpen className="h-4 w-4" />
+                      <span>5. Magias Disponíveis (Nível 1)</span>
+                    </h2>
+                    <p className="mt-0.5 text-xs text-zinc-400">
+                      Círculos 0 e 1 (API + SRD 3.5).
+                    </p>
+                  </div>
+                  <span className="rounded-full border border-zinc-800 bg-black px-3 py-1 font-mono text-xs text-zinc-300">
+                    {magiasSelecionadas.length} selecionadas
+                  </span>
+                </div>
+
+                {magiasDisponiveis.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-zinc-800 bg-black/50 p-4 text-center text-xs text-zinc-400">
+                    Nenhuma magia de círculo 0 ou 1 cadastrada no banco para{" "}
+                    {classeSelecionada?.nome_pt} ainda.
+                  </p>
+                ) : (
+                  <>
+                    <div className="relative mb-3">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                      <input
+                        type="text"
+                        value={buscaMagia}
+                        onChange={(e) => setBuscaMagia(e.target.value)}
+                        placeholder="Buscar magia..."
+                        className="h-10 w-full rounded-xl border border-zinc-800 bg-[#121216] pl-9 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="max-h-72 grid grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                      {magiasDisponiveis
+                        .filter((m) =>
+                          buscaMagia.trim()
+                            ? m.nome_pt
+                                .toLowerCase()
+                                .includes(buscaMagia.trim().toLowerCase()) ||
+                              m.nome_en
+                                .toLowerCase()
+                                .includes(buscaMagia.trim().toLowerCase())
+                            : true
+                        )
+                        .map((magia) => {
+                          const marcada = magiasSelecionadas.includes(magia.id);
+                          const circulo = magia.regra_json?.circulo ?? 0;
+
+                          return (
+                            <button
+                              key={magia.id}
+                              type="button"
+                              onClick={() => toggleMagia(magia.id)}
+                              className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                                marcada
+                                  ? "border-[#f40034] bg-[#f40034]/12 text-white"
+                                  : "border-zinc-800/80 bg-[#121216] text-zinc-300 hover:border-zinc-700"
+                              }`}
+                            >
+                              <div className="min-w-0 pr-2">
+                                <p className="truncate text-xs font-semibold">
+                                  {magia.nome_pt}
+                                </p>
+                                <p className="truncate text-[10px] text-zinc-400">
+                                  {magia.regra_json?.escola || "Magia"} •{" "}
+                                  {circulo}º círculo
+                                </p>
+                              </div>
+                              <span
+                                className={`h-4 w-4 shrink-0 rounded border ${
+                                  marcada
+                                    ? "border-[#f40034] bg-[#f40034]"
+                                    : "border-zinc-600 bg-black"
+                                }`}
+                              />
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
+
+            {/* Regras Opcionais */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <h2 className="mb-3 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                Regras Opcionais
+              </h2>
+              <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-zinc-800/80 bg-[#121216] p-4">
+                <div>
+                  <p className="text-sm font-medium text-white">
+                    Usar BBA Fracionário (Unearthed Arcana)
+                  </p>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Soma as frações de BBA entre multiclasses antes de
+                    arredondar para baixo.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={usarBbaFracionario}
+                  onChange={(e) => setUsarBbaFracionario(e.target.checked)}
+                  className="h-5 w-5 accent-[#f40034]"
+                />
+              </label>
+            </section>
+          </div>
+
+          {/* COLUNA LATERAL (Resumo em Tempo Real + Salvar) */}
+          <aside className="lg:col-span-4">
+            <div className="sticky top-24 space-y-4 rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <div className="flex items-center justify-between border-b border-zinc-800/80 pb-4">
+                <div>
+                  <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                    Prévia Nível 1
+                  </p>
+                  <h2 className="mt-0.5 text-lg font-bold text-white">
+                    {nome.trim() || "Novo Aventureiro"}
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    {racaSelecionada?.nome_pt} • {classeSelecionada?.nome_pt} 1
+                  </p>
+                </div>
+                <D20Logo size={44} value={20} />
+              </div>
+
+              {/* Métricas principais */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl border border-zinc-800 bg-black p-3 text-center">
+                  <Heart className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
+                  <div className="font-mono text-lg font-bold tabular-nums text-white">
+                    {resumoCalculado.pvMaximo}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    PV Máx
+                  </div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-black p-3 text-center">
+                  <Shield className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
+                  <div className="font-mono text-lg font-bold tabular-nums text-white">
+                    {resumoCalculado.caBase}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    CA Base
+                  </div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-black p-3 text-center">
+                  <Swords className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
+                  <div className="font-mono text-lg font-bold tabular-nums text-white">
+                    {formatarMod(resumoCalculado.bba)}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    BBA
+                  </div>
+                </div>
+              </div>
+
+              {/* TRs e Perícias */}
+              <div className="space-y-2 rounded-xl border border-zinc-800/80 bg-[#121216] p-3.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Fortitude / Ref / Von</span>
+                  <span className="font-mono font-semibold tabular-nums text-white">
+                    {formatarMod(resumoCalculado.fortitude)} /{" "}
+                    {formatarMod(resumoCalculado.reflexos)} /{" "}
+                    {formatarMod(resumoCalculado.vontade)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Iniciativa</span>
+                  <span className="font-mono font-semibold tabular-nums text-white">
+                    {formatarMod(resumoCalculado.iniciativa)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Deslocamento</span>
+                  <span className="font-mono font-semibold tabular-nums text-white">
+                    {resumoCalculado.deslocamento}m
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Pontos de Perícia (Nv 1)</span>
+                  <span className="font-mono font-semibold tabular-nums text-[#f40034]">
+                    {resumoCalculado.pontosPericiaNivel1} pts
+                  </span>
+                </div>
+              </div>
+
+              {feedback && (
+                <div
+                  role="status"
+                  className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs ${
+                    feedback.tipo === "erro"
+                      ? "border-red-500/40 bg-red-500/10 text-red-200"
+                      : "border-[#f40034]/35 bg-[#f40034]/10 text-zinc-200"
+                  }`}
+                >
+                  {feedback.tipo === "erro" ? (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  ) : (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#f40034]" />
+                  )}
+                  <span>{feedback.texto}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={salvando || carregando}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#f40034] px-4 text-sm font-semibold text-white shadow-[0_0_24px_-6px_rgba(244,0,52,0.8)] transition-all hover:bg-[#ff1f4f] active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="h-4 w-4" />
+                <span>
+                  {salvando ? "Salvando personagem..." : "Criar Personagem"}
+                </span>
+              </button>
+            </div>
+          </aside>
+        </form>
+      </main>
+    </div>
+  );
+}
