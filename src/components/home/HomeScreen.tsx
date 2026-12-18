@@ -308,6 +308,9 @@ export function HomeScreen() {
                             <PersonagemCard
                               key={personagem.id}
                               personagem={personagem}
+                              onAbrir={() =>
+                                router.push(`/d20/personagem?id=${personagem.id}`)
+                              }
                               onSolicitarExclusao={() => {
                                 setErroAcao(null);
                                 setPersonagemParaExcluir(personagem);
@@ -365,6 +368,9 @@ export function HomeScreen() {
                         <PersonagemCard
                           key={personagem.id}
                           personagem={personagem}
+                          onAbrir={() =>
+                            router.push(`/d20/personagem?id=${personagem.id}`)
+                          }
                           onSolicitarExclusao={() => {
                             setErroAcao(null);
                             setPersonagemParaExcluir(personagem);
@@ -576,9 +582,11 @@ export function HomeScreen() {
 
 function PersonagemCard({
   personagem,
+  onAbrir,
   onSolicitarExclusao,
 }: {
   personagem: PersonagemResumo;
+  onAbrir: () => void;
   onSolicitarExclusao: () => void;
 }) {
   const nivelTotal = Array.isArray(personagem.niveis)
@@ -587,7 +595,11 @@ function PersonagemCard({
 
   return (
     <div className="group flex items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-[#0d0d11] p-4 transition-all hover:border-[#f40034]/50">
-      <div className="flex items-center gap-3 min-w-0">
+      <button
+        type="button"
+        onClick={onAbrir}
+        className="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
+      >
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#f40034]/30 bg-[#f40034]/10 text-[#f40034]">
           <User className="h-5 w-5" />
         </div>
@@ -599,7 +611,7 @@ function PersonagemCard({
             {personagem.tendencia} • {personagem.jogador_nome}
           </p>
         </div>
-      </div>
+      </button>
 
       <div className="flex items-center gap-2 shrink-0">
         <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-black px-2 py-1 font-mono text-xs text-zinc-300">
