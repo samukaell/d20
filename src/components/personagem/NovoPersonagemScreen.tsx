@@ -27,12 +27,15 @@ import {
   PERICIAS_SRD_35,
   obterPericiasDeClasse,
 } from "@/data/periciasBase";
-import { MAGIAS_SRD_35 } from "@/data/magiasSrd";
 import {
-  TALENTOS_SRD_35,
   calcularTalentosBonusClasseNivel1,
   validarPreRequisitosTalento,
 } from "@/data/talentosSrd";
+import { ARMAS_SRD_35 } from "@/data/armasSrd";
+import {
+  avaliarCondicao,
+  avaliarFormula,
+} from "@/engine/avaliadorFormulas";
 
 type TamanhoDnd =
   | "miudo"
@@ -124,6 +127,7 @@ export function NovoPersonagemScreen() {
   const [classes, setClasses] = useState<RegraSrdBasica[]>([]);
   const [magiasBanco, setMagiasBanco] = useState<RegraSrdBasica[]>([]);
   const [talentosBanco, setTalentosBanco] = useState<RegraSrdBasica[]>([]);
+  const [itensBanco, setItensBanco] = useState<RegraSrdBasica[]>([]);
 
   // Perícias, Talentos e Magias selecionadas na criação (Nível 1)
   const [graduacoes, setGraduacoes] = useState<Record<string, number>>({});
@@ -134,6 +138,14 @@ export function NovoPersonagemScreen() {
   const [talentosSelecionados, setTalentosSelecionados] = useState<string[]>(
     []
   );
+  const [talentoArmaAlvo, setTalentoArmaAlvo] = useState<
+    Record<string, string>
+  >({});
+  const [armaSelecionadaId, setArmaSelecionadaId] =
+    useState<string>("espada_longa");
+  const [armaduraSelecionadaId, setArmaduraSelecionadaId] =
+    useState<string>("");
+  const [escudoSelecionadoId, setEscudoSelecionadoId] = useState<string>("");
   const [filtroTalentos, setFiltroTalentos] = useState<"elegiveis" | "todos">(
     "elegiveis"
   );
@@ -200,7 +212,7 @@ export function NovoPersonagemScreen() {
       supabase
         .from("regras_compendio")
         .select("id, slug_canonico, tipo, nome_pt, nome_en, livro_origem, escopo, regra_json")
-        .in("tipo", ["raca", "classe", "magia", "talento"])
+        .in("tipo", ["raca", "classe", "magia", "talento", "item"])
         .is("deletado_em", null)
         .order("nome_pt", { ascending: true }),
     ]);
@@ -219,11 +231,13 @@ export function NovoPersonagemScreen() {
     const classesBanco = regrasBanco.filter((r) => r.tipo === "classe");
     const magias = regrasBanco.filter((r) => r.tipo === "magia");
     const talentos = regrasBanco.filter((r) => r.tipo === "talento");
+    const itens = regrasBanco.filter((r) => r.tipo === "item");
 
     setRacas(racasBanco);
     setClasses(classesBanco);
     setMagiasBanco(magias);
     setTalentosBanco(talentos);
+    setItensBanco(itens);
 
     if (racasBanco.length > 0) {
       setRacaId(racasBanco[0].id);
@@ -291,24 +305,9 @@ export function NovoPersonagemScreen() {
     return false;
   }, [classeSelecionada]);
 
-  // Soma as magias da API (regras_compendio) com o catálogo SRD 3.5 (sem duplicar)
+  // Magias 100% da API (public.regras_compendio)
   const todasMagiasUnificadas = useMemo(() => {
-    const resultado = [...magiasBanco];
-    const slugs = new Set(magiasBanco.map((m) => m.slug_canonico));
-    const nomes = new Set(
-      magiasBanco.map((m) => m.nome_pt.trim().toLowerCase())
-    );
-
-    for (const magiaSrd of MAGIAS_SRD_35) {
-      if (
-        !slugs.has(magiaSrd.slug_canonico) &&
-        !nomes.has(magiaSrd.nome_pt.trim().toLowerCase())
-      ) {
-        resultado.push(magiaSrd);
-      }
-    }
-
-    return resultado.sort((a, b) => {
+    return [...magiasBanco].sort((a, b) => {
       const ca = a.regra_json?.circulo ?? 0;
       const cb = b.regra_json?.circulo ?? 0;
       if (ca !== cb) return ca - cb;
@@ -389,7 +388,128 @@ export function NovoPersonagemScreen() {
     return mapa;
   }, [racaSelecionada]);
 
-  // Cálculos derivados em tempo real (Nível 1 - D&D 3.5)
+  const armaSelecionada = useMemo(
+    () =>
+      ARMAS_SRD_35.find((a) => a.id === armaSelecionadaId) ?? ARMAS_SRD_35[0],
+    [armaSelecionadaId]
+  );
+
+  const { armadurasApi, escudosApi } = useMemo(() => {
+    const parseEquipamento = (item: RegraSrdBasica) => {
+      const json = item.regra_json;
+      const mods = json?.modificadores ?? [];
+      const modArmadura = mods.find((m) => m.alvo === "ca.armadura");
+      const modEscudo = mods.find((m) => m.alvo === "ca.escudo");
+
+      const textoCat = `${json?.categoria ?? ""} ${json?.subtipo ?? ""} ${json?.slot ?? ""} ${item.slug_canonico}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+      const ehEscudo =
+        Boolean(modEscudo) ||
+        textoCat.includes("escudo") ||
+        textoCat.includes("shield") ||
+        textoCat.includes("broquel");
+
+      const ehArmadura =
+        !ehEscudo &&
+        (Boolean(modArmadura) ||
+          textoCat.includes("armadura") ||
+          textoCat.includes("armor") ||
+          textoCat.includes("leve") ||
+          textoCat.includes("media") ||
+          textoCat.includes("pesada"));
+
+      if (!ehArmadura && !ehEscudo) return null;
+
+      const bonusCa =
+        typeof json?.bonus_ca === "number"
+          ? json.bonus_ca
+          : ehEscudo && modEscudo
+            ? Number(modEscudo.formula) || 0
+            : modArmadura
+              ? Number(modArmadura.formula) || 0
+              : 0;
+
+      const destrezaMax =
+        json?.destreza_max !== undefined
+          ? json.destreza_max
+          : json?.destreza_maxima !== undefined
+            ? json.destreza_maxima
+            : null;
+
+      const penalidadeArmadura =
+        typeof json?.penalidade_armadura === "number"
+          ? json.penalidade_armadura
+          : 0;
+
+      const falhaArcana =
+        typeof json?.falha_arcana === "number"
+          ? json.falha_arcana
+          : typeof json?.chance_falha_arcana === "number"
+            ? json.chance_falha_arcana
+            : 0;
+
+      const reduzDeslocamento = Boolean(json?.reduz_deslocamento);
+
+      return {
+        id: item.id,
+        nome: item.nome_pt,
+        ehEscudo,
+        reduzDeslocamento,
+        bonusCa,
+        destrezaMax,
+        penalidadeArmadura,
+        falhaArcana,
+      };
+    };
+
+    const armaduras: Array<NonNullable<ReturnType<typeof parseEquipamento>>> = [];
+    const escudos: Array<NonNullable<ReturnType<typeof parseEquipamento>>> = [];
+
+    for (const item of itensBanco) {
+      const parsed = parseEquipamento(item);
+      if (!parsed) continue;
+      if (parsed.ehEscudo) escudos.push(parsed);
+      else armaduras.push(parsed);
+    }
+
+    return { armadurasApi: armaduras, escudosApi: escudos };
+  }, [itensBanco]);
+
+  const armaduraSelecionada = useMemo(
+    () => armadurasApi.find((a) => a.id === armaduraSelecionadaId) ?? null,
+    [armadurasApi, armaduraSelecionadaId]
+  );
+
+  const escudoSelecionado = useMemo(
+    () => escudosApi.find((e) => e.id === escudoSelecionadoId) ?? null,
+    [escudosApi, escudoSelecionadoId]
+  );
+
+  // Detecta se a classe é conjuradora arcana (Mago, Feiticeiro, Bardo, etc.)
+  const ehConjuradorArcano = useMemo(() => {
+    if (!ehConjuradorNivel1 || !classeSelecionada) return false;
+    const norm = `${classeSelecionada.nome_pt} ${classeSelecionada.nome_en} ${classeSelecionada.slug_canonico}`
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    if (
+      norm.includes("mago") ||
+      norm.includes("wizard") ||
+      norm.includes("feiticeiro") ||
+      norm.includes("sorcerer") ||
+      norm.includes("bardo") ||
+      norm.includes("bard")
+    ) {
+      return true;
+    }
+    const atrib = classeSelecionada.regra_json?.atributo_conjuracao;
+    return atrib === "inteligencia" || atrib === "carisma";
+  }, [ehConjuradorNivel1, classeSelecionada]);
+
+  // Cálculos derivados em tempo real (Nível 1 - D&D 3.5 + Modificadores de Talentos)
   const resumoCalculado = useMemo(() => {
     const totais: Record<ChaveAtributo, number> = {
       forca: atributosBase.forca + modsRaciais.forca,
@@ -410,11 +530,172 @@ export function NovoPersonagemScreen() {
     const dadoVida = classeSelecionada?.regra_json?.dado_vida ?? 8;
     const taxaBba = classeSelecionada?.regra_json?.taxa_bba ?? 1.0;
     const bba = Math.floor(1 * taxaBba);
-
-    const pvMaximo = Math.max(1, dadoVida + modCon);
     const modTamanho =
       TAMANHOS.find((t) => t.valor === tamanho)?.modCa ?? 0;
-    const caBase = 10 + modDes + modTamanho;
+
+    // Avalia modificadores dos talentos selecionados em tempo real
+    let bonusPv = 0;
+    let bonusIniciativa = 0;
+    let bonusFort = 0;
+    let bonusRef = 0;
+    let bonusVon = 0;
+    let bonusCa = 0;
+    let bonusAtaque = 0;
+    let bonusDano = 0;
+    let usaDestrezaNoAtaque = armaSelecionada.tipo === "distancia";
+
+    const ctxEval = {
+      mod: {
+        forca: modFor,
+        destreza: modDes,
+        constituicao: modCon,
+        inteligencia: modInt,
+        sabedoria: modSab,
+        carisma: modCar,
+      },
+      nivel: { total: 1 },
+      bba,
+      arma: {
+        id: armaSelecionada.id,
+        base_id: armaSelecionada.id,
+        tipo: armaSelecionada.tipo,
+        categoria: armaSelecionada.categoria,
+        empunhadura: armaSelecionada.empunhadura,
+        leve: armaSelecionada.empunhadura === "leve",
+        duas_maos: armaSelecionada.empunhadura === "duas_maos",
+      },
+    };
+
+    const talentosAtivos = talentosBanco.filter((t) =>
+      talentosSelecionados.includes(t.id)
+    );
+
+    for (const talento of talentosAtivos) {
+      const normNome = `${talento.nome_pt} ${talento.nome_en} ${talento.slug_canonico}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+      const mods = talento.regra_json?.modificadores ?? [];
+
+      // Verifica Acuidade com Arma (usa DES em armas leves ou sabre/chicote/corrente_com_cravos)
+      if (
+        normNome.includes("acuidade com arma") ||
+        normNome.includes("weapon finesse")
+      ) {
+        const aplicaAcuidade = avaliarCondicao(
+          "arma.leve == true || arma.id in ['sabre', 'chicote', 'corrente_com_cravos']",
+          ctxEval
+        );
+        if (aplicaAcuidade && modDes > modFor) {
+          usaDestrezaNoAtaque = true;
+        }
+      }
+
+      // Verifica Foco em Arma vinculado à arma escolhida no talento
+      if (
+        normNome.includes("foco em arma") ||
+        normNome.includes("weapon focus")
+      ) {
+        const armaDoTalento = talentoArmaAlvo[talento.id];
+        if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
+          bonusAtaque += 1;
+          continue;
+        }
+      }
+
+      if (mods.length > 0) {
+        for (const mod of mods) {
+          const condicao = (mod as { condicao?: string }).condicao;
+          if (condicao && !avaliarCondicao(condicao, ctxEval)) {
+            continue;
+          }
+          const val = avaliarFormula(mod.formula, ctxEval);
+          if (mod.alvo === "pv.maximo" || mod.alvo === "pv.total" || mod.alvo === "pv.bonus") {
+            bonusPv += val;
+          } else if (mod.alvo === "pv.por_nivel") {
+            bonusPv += val * 1;
+          } else if (mod.alvo === "iniciativa") {
+            bonusIniciativa += val;
+          } else if (mod.alvo === "tr.fortitude") {
+            bonusFort += val;
+          } else if (mod.alvo === "tr.reflexos") {
+            bonusRef += val;
+          } else if (mod.alvo === "tr.vontade") {
+            bonusVon += val;
+          } else if (mod.alvo.startsWith("ca.")) {
+            bonusCa += val;
+          } else if (
+            mod.alvo === "ataque.todos" ||
+            (mod.alvo === "ataque.corpo_a_corpo" && armaSelecionada.tipo === "corpo_a_corpo") ||
+            (mod.alvo === "ataque.distancia" && armaSelecionada.tipo === "distancia")
+          ) {
+            bonusAtaque += val;
+          } else if (
+            mod.alvo === "dano.todos" ||
+            (mod.alvo === "dano.corpo_a_corpo" && armaSelecionada.tipo === "corpo_a_corpo") ||
+            (mod.alvo === "dano.distancia" && armaSelecionada.tipo === "distancia")
+          ) {
+            bonusDano += val;
+          }
+        }
+      } else {
+        // Fallback semântico caso o talento no banco ainda não tenha modificadores[] preenchido
+        if (normNome.includes("vitalidade aprimorada") || normNome.includes("improved toughness")) {
+          bonusPv += 1;
+        } else if (normNome.includes("vitalidade") || normNome.includes("toughness")) {
+          bonusPv += 3;
+        } else if (normNome.includes("iniciativa aprimorada") || normNome.includes("improved initiative")) {
+          bonusIniciativa += 4;
+        } else if (normNome.includes("grande fortitude") || normNome.includes("great fortitude")) {
+          bonusFort += 2;
+        } else if (normNome.includes("reflexos rapidos") || normNome.includes("lightning reflexes")) {
+          bonusRef += 2;
+        } else if (normNome.includes("vontade de ferro") || normNome.includes("iron will")) {
+          bonusVon += 2;
+        }
+      }
+    }
+
+    const pvMaximo = Math.max(1, dadoVida + modCon) + bonusPv;
+
+    // Aplica armadura, escudo e limite máximo de Destreza na CA
+    const bonusArmadura = armaduraSelecionada?.bonusCa ?? 0;
+    const bonusEscudo = escudoSelecionado?.bonusCa ?? 0;
+    let modDesEfetivoCa = modDes;
+    if (
+      armaduraSelecionada?.destrezaMax !== null &&
+      armaduraSelecionada?.destrezaMax !== undefined
+    ) {
+      modDesEfetivoCa = Math.min(modDesEfetivoCa, armaduraSelecionada.destrezaMax);
+    }
+    if (
+      escudoSelecionado?.destrezaMax !== null &&
+      escudoSelecionado?.destrezaMax !== undefined
+    ) {
+      modDesEfetivoCa = Math.min(modDesEfetivoCa, escudoSelecionado.destrezaMax);
+    }
+
+    const caBase =
+      10 + modDesEfetivoCa + modTamanho + bonusArmadura + bonusEscudo + bonusCa;
+
+    const penalidadeArmaduraTotal =
+      (armaduraSelecionada?.penalidadeArmadura ?? 0) +
+      (escudoSelecionado?.penalidadeArmadura ?? 0);
+
+    const falhaArcanaTotal =
+      (armaduraSelecionada?.falhaArcana ?? 0) +
+      (escudoSelecionado?.falhaArcana ?? 0);
+
+    const modAtributoAtaque = usaDestrezaNoAtaque ? modDes : modFor;
+    const ataqueTotal = bba + modAtributoAtaque + modTamanho + bonusAtaque;
+    const modDanoFor =
+      armaSelecionada.tipo === "corpo_a_corpo"
+        ? armaSelecionada.empunhadura === "duas_maos"
+          ? Math.floor(modFor * 1.5)
+          : modFor
+        : 0;
+    const danoBonusTotal = modDanoFor + bonusDano;
 
     const fortBase =
       classeSelecionada?.regra_json?.tr_fortitude === "bom" ? 2 : 0;
@@ -430,6 +711,14 @@ export function NovoPersonagemScreen() {
     const pontosPericiaNivel1 =
       Math.max(1, pontosClasse + modInt) * 4 + bonusRacaPericia;
 
+    const deslocamentoBase =
+      racaSelecionada?.regra_json?.deslocamento_metros ?? 9;
+    const deslocamento = armaduraSelecionada
+      ? armaduraSelecionada.reduzDeslocamento
+        ? Math.min(deslocamentoBase, 6)
+        : Math.min(deslocamentoBase, 9)
+      : deslocamentoBase;
+
     return {
       totais,
       mods: {
@@ -443,15 +732,31 @@ export function NovoPersonagemScreen() {
       dadoVida,
       pvMaximo,
       bba,
+      ataqueTotal,
+      danoBonusTotal,
       caBase,
-      iniciativa: modDes,
-      fortitude: fortBase + modCon,
-      reflexos: refBase + modDes,
-      vontade: vonBase + modSab,
+      penalidadeArmaduraTotal,
+      falhaArcanaTotal,
+      iniciativa: modDes + bonusIniciativa,
+      fortitude: fortBase + modCon + bonusFort,
+      reflexos: refBase + modDes + bonusRef,
+      vontade: vonBase + modSab + bonusVon,
       pontosPericiaNivel1,
-      deslocamento: racaSelecionada?.regra_json?.deslocamento_metros ?? 9,
+      deslocamento,
     };
-  }, [atributosBase, modsRaciais, classeSelecionada, racaSelecionada, tamanho]);
+  }, [
+    atributosBase,
+    modsRaciais,
+    classeSelecionada,
+    racaSelecionada,
+    tamanho,
+    armaSelecionada,
+    armaduraSelecionada,
+    escudoSelecionado,
+    talentosBanco,
+    talentosSelecionados,
+    talentoArmaAlvo,
+  ]);
 
   const pontosGastos = useMemo(() => {
     let total = 0;
@@ -498,24 +803,11 @@ export function NovoPersonagemScreen() {
     });
   };
 
-  // Soma talentos da API (regras_compendio) com o catálogo SRD 3.5 (sem duplicar)
+  // Talentos 100% da API (public.regras_compendio)
   const todosTalentosUnificados = useMemo(() => {
-    const resultado = [...talentosBanco];
-    const slugs = new Set(talentosBanco.map((t) => t.slug_canonico));
-    const nomes = new Set(
-      talentosBanco.map((t) => t.nome_pt.trim().toLowerCase())
+    return [...talentosBanco].sort((a, b) =>
+      a.nome_pt.localeCompare(b.nome_pt)
     );
-
-    for (const talentoSrd of TALENTOS_SRD_35) {
-      if (
-        !slugs.has(talentoSrd.slug_canonico) &&
-        !nomes.has(talentoSrd.nome_pt.trim().toLowerCase())
-      ) {
-        resultado.push(talentoSrd);
-      }
-    }
-
-    return resultado.sort((a, b) => a.nome_pt.localeCompare(b.nome_pt));
   }, [talentosBanco]);
 
   // Quantidade de talentos no nível 1: 1 (nível 1) + bônus racial (ex: Humano) + bônus de classe (ex: Guerreiro)
@@ -541,15 +833,36 @@ export function NovoPersonagemScreen() {
     );
   };
 
-  const toggleTalento = (talentoId: string, elegivel: boolean) => {
+  const exigeEscolhaDeArma = (talento: RegraSrdBasica) => {
+    const norm = `${talento.nome_pt} ${talento.nome_en} ${talento.slug_canonico}`
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+    return (
+      norm.includes("foco em arma") ||
+      norm.includes("weapon focus") ||
+      norm.includes("especializacao em arma") ||
+      norm.includes("weapon specialization") ||
+      norm.includes("sucesso decisivo aprimorado") ||
+      norm.includes("improved critical")
+    );
+  };
+
+  const toggleTalento = (talento: RegraSrdBasica, elegivel: boolean) => {
     setTalentosSelecionados((prev) => {
-      if (prev.includes(talentoId)) {
-        return prev.filter((id) => id !== talentoId);
+      if (prev.includes(talento.id)) {
+        return prev.filter((id) => id !== talento.id);
       }
       if (!elegivel || prev.length >= talentosPorOrigem.total) {
         return prev;
       }
-      return [...prev, talentoId];
+      if (exigeEscolhaDeArma(talento) && armaSelecionadaId) {
+        setTalentoArmaAlvo((mapa) => ({
+          ...mapa,
+          [talento.id]: mapa[talento.id] || armaSelecionadaId,
+        }));
+      }
+      return [...prev, talento.id];
     });
   };
 
@@ -580,7 +893,8 @@ export function NovoPersonagemScreen() {
       .map((talento) => {
         const validacao = validarPreRequisitosTalento(
           talento.regra_json?.pre_requisitos,
-          ctx
+          ctx,
+          todosTalentosUnificados
         );
         return { talento, ...validacao };
       })
@@ -699,8 +1013,50 @@ export function NovoPersonagemScreen() {
       } else if (idx >= 1 + talentosPorOrigem.bonusRaca) {
         origem = "classe";
       }
-      return { origem, talento_id: id };
+      const alvoArma = talentoArmaAlvo[id];
+      return alvoArma
+        ? { origem, talento_id: id, alvo_arma_id: alvoArma }
+        : { origem, talento_id: id };
     });
+
+    const inventarioPayload = [
+      ...(armaSelecionada
+        ? [
+            {
+              instancia_id: `arma-${armaSelecionada.id}`,
+              item_id: armaSelecionada.id,
+              nome: armaSelecionada.nome,
+              quantidade: 1,
+              equipado: true,
+              slot_corpo: "mao_principal",
+            },
+          ]
+        : []),
+      ...(armaduraSelecionada
+        ? [
+            {
+              instancia_id: `armadura-${armaduraSelecionada.id}`,
+              item_id: armaduraSelecionada.id,
+              nome: armaduraSelecionada.nome,
+              quantidade: 1,
+              equipado: true,
+              slot_corpo: "armadura",
+            },
+          ]
+        : []),
+      ...(escudoSelecionado
+        ? [
+            {
+              instancia_id: `escudo-${escudoSelecionado.id}`,
+              item_id: escudoSelecionado.id,
+              nome: escudoSelecionado.nome,
+              quantidade: 1,
+              equipado: true,
+              slot_corpo: "escudo",
+            },
+          ]
+        : []),
+    ];
 
     const payload = {
       usuario_id: usuarioId,
@@ -725,7 +1081,7 @@ export function NovoPersonagemScreen() {
       ],
       grimorios: grimoriosPayload,
       espacos_magia: [],
-      inventario: [],
+      inventario: inventarioPayload,
       estado_batalha: {
         pv_atual: resumoCalculado.pvMaximo,
         pv_temporario: 0,
@@ -1167,6 +1523,115 @@ export function NovoPersonagemScreen() {
               </div>
             </section>
 
+            {/* Arma Inicial (SRD 3.5) */}
+            <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                    <Swords className="h-4 w-4" />
+                    <span>Equipamento — Arma Principal (SRD 3.5)</span>
+                  </h2>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Usada para calcular o Ataque Total e pré-sugerida em
+                    talentos como Foco em Arma.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1 font-mono text-xs text-zinc-300">
+                  {armaSelecionada.dado_dano} • {armaSelecionada.critico}
+                </span>
+              </div>
+
+              <select
+                id="arma-principal"
+                value={armaSelecionadaId}
+                onChange={(e) => setArmaSelecionadaId(e.target.value)}
+                className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+              >
+                <optgroup label="Armas Simples">
+                  {ARMAS_SRD_35.filter((a) => a.categoria === "simples").map(
+                    (a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.nome} ({a.dado_dano}, {a.critico})
+                      </option>
+                    )
+                  )}
+                </optgroup>
+                <optgroup label="Armas Marciais">
+                  {ARMAS_SRD_35.filter((a) => a.categoria === "marcial").map(
+                    (a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.nome} ({a.dado_dano}, {a.critico})
+                      </option>
+                    )
+                  )}
+                </optgroup>
+                <optgroup label="Armas Exóticas">
+                  {ARMAS_SRD_35.filter((a) => a.categoria === "exotica").map(
+                    (a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.nome} ({a.dado_dano}, {a.critico})
+                      </option>
+                    )
+                  )}
+                </optgroup>
+              </select>
+
+              {/* Armadura e Escudo (API) */}
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="armadura-select"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Armadura
+                  </label>
+                  <select
+                    id="armadura-select"
+                    value={armaduraSelecionadaId}
+                    onChange={(e) => setArmaduraSelecionadaId(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    <option value="">Sem Armadura (+0 CA)</option>
+                    {armadurasApi.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.nome} (+{a.bonusCa} CA
+                        {a.falhaArcana > 0
+                          ? `, Falha ${a.falhaArcana}%`
+                          : ""}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="escudo-select"
+                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                  >
+                    Escudo
+                  </label>
+                  <select
+                    id="escudo-select"
+                    value={escudoSelecionadoId}
+                    onChange={(e) => setEscudoSelecionadoId(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    <option value="">Sem Escudo (+0 CA)</option>
+                    {escudosApi.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.nome} (+{e.bonusCa} CA
+                        {e.falhaArcana > 0
+                          ? `, Falha ${e.falhaArcana}%`
+                          : ""}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </section>
+
             {/* 5. Talentos (API + SRD 3.5) */}
             <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -1183,7 +1648,7 @@ export function NovoPersonagemScreen() {
                     {talentosPorOrigem.bonusClasse > 0
                       ? ` + ${talentosPorOrigem.bonusClasse} ${classeSelecionada?.nome_pt ?? "Classe"}`
                       : ""}{" "}
-                    • Pré-requisitos validados em tempo real (API + SRD 3.5).
+                    • Pré-requisitos validados em tempo real (API).
                   </p>
                 </div>
                 <div className="rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 px-3 py-1.5 font-mono text-xs font-bold tabular-nums text-white">
@@ -1245,43 +1710,75 @@ export function NovoPersonagemScreen() {
                   const bloqueado = !marcado && (!atendido || limiteAtingido);
 
                   return (
-                    <button
+                    <div
                       key={talento.id}
-                      type="button"
-                      disabled={bloqueado}
-                      onClick={() => toggleTalento(talento.id, atendido)}
-                      className={`flex items-start justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                      className={`rounded-xl border transition-colors ${
                         marcado
-                          ? "border-[#f40034] bg-[#f40034]/12 text-white cursor-pointer"
+                          ? "border-[#f40034] bg-[#f40034]/12 text-white"
                           : bloqueado
-                            ? "border-zinc-800/60 bg-[#0d0d11] text-zinc-500 opacity-60 cursor-not-allowed"
-                            : "border-zinc-800/80 bg-[#121216] text-zinc-200 hover:border-zinc-700 cursor-pointer"
+                            ? "border-zinc-800/60 bg-[#0d0d11] text-zinc-500 opacity-60"
+                            : "border-zinc-800/80 bg-[#121216] text-zinc-200 hover:border-zinc-700"
                       }`}
                     >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold">
-                          {talento.nome_pt}
-                        </p>
-                        {talento.regra_json?.descricao && (
-                          <p className="mt-0.5 line-clamp-2 text-[10px] text-zinc-400">
-                            {talento.regra_json.descricao}
-                          </p>
-                        )}
-                        {!atendido && faltando.length > 0 && (
-                          <p className="mt-1 flex items-center gap-1 font-mono text-[10px] text-[#f40034]">
-                            <Lock className="h-3 w-3 shrink-0" />
-                            <span>Requer: {faltando.join(", ")}</span>
-                          </p>
-                        )}
-                      </div>
-                      <span
-                        className={`mt-0.5 h-4 w-4 shrink-0 rounded border ${
-                          marcado
-                            ? "border-[#f40034] bg-[#f40034]"
-                            : "border-zinc-600 bg-black"
+                      <button
+                        type="button"
+                        disabled={bloqueado}
+                        onClick={() => toggleTalento(talento, atendido)}
+                        className={`flex w-full items-start justify-between gap-2 px-3 py-2.5 text-left ${
+                          bloqueado ? "cursor-not-allowed" : "cursor-pointer"
                         }`}
-                      />
-                    </button>
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold">
+                            {talento.nome_pt}
+                          </p>
+                          {talento.regra_json?.descricao && (
+                            <p className="mt-0.5 line-clamp-2 text-[10px] text-zinc-400">
+                              {talento.regra_json.descricao}
+                            </p>
+                          )}
+                          {!atendido && faltando.length > 0 && (
+                            <p className="mt-1 flex items-center gap-1 font-mono text-[10px] text-[#f40034]">
+                              <Lock className="h-3 w-3 shrink-0" />
+                              <span>Requer: {faltando.join(", ")}</span>
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          className={`mt-0.5 h-4 w-4 shrink-0 rounded border ${
+                            marcado
+                              ? "border-[#f40034] bg-[#f40034]"
+                              : "border-zinc-600 bg-black"
+                          }`}
+                        />
+                      </button>
+
+                      {marcado && exigeEscolhaDeArma(talento) && (
+                        <div className="border-t border-[#f40034]/25 px-3 py-2">
+                          <label className="mb-1 block text-[10px] uppercase tracking-wider text-zinc-400">
+                            Arma do Talento
+                          </label>
+                          <select
+                            value={
+                              talentoArmaAlvo[talento.id] || armaSelecionadaId
+                            }
+                            onChange={(e) =>
+                              setTalentoArmaAlvo((prev) => ({
+                                ...prev,
+                                [talento.id]: e.target.value,
+                              }))
+                            }
+                            className="h-8 w-full rounded-lg border border-zinc-800 bg-black px-2 text-xs text-white focus:border-[#f40034] focus:outline-none"
+                          >
+                            {ARMAS_SRD_35.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.nome}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1297,7 +1794,7 @@ export function NovoPersonagemScreen() {
                       <span>5. Magias Disponíveis (Nível 1)</span>
                     </h2>
                     <p className="mt-0.5 text-xs text-zinc-400">
-                      Círculos 0 e 1 (API + SRD 3.5).
+                      Círculos 0 e 1 carregados da API.
                     </p>
                   </div>
                   <span className="rounded-full border border-zinc-800 bg-black px-3 py-1 font-mono text-xs text-zinc-300">
@@ -1419,7 +1916,7 @@ export function NovoPersonagemScreen() {
               </div>
 
               {/* Métricas principais */}
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-2">
                 <div className="rounded-xl border border-zinc-800 bg-black p-3 text-center">
                   <Heart className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
                   <div className="font-mono text-lg font-bold tabular-nums text-white">
@@ -1438,8 +1935,17 @@ export function NovoPersonagemScreen() {
                     CA Base
                   </div>
                 </div>
-                <div className="rounded-xl border border-zinc-800 bg-black p-3 text-center">
+                <div className="rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 p-3 text-center">
                   <Swords className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
+                  <div className="font-mono text-lg font-bold tabular-nums text-white">
+                    {formatarMod(resumoCalculado.ataqueTotal)}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-300">
+                    Ataque Total
+                  </div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-black p-3 text-center">
+                  <Dices className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
                   <div className="font-mono text-lg font-bold tabular-nums text-white">
                     {formatarMod(resumoCalculado.bba)}
                   </div>
@@ -1447,6 +1953,25 @@ export function NovoPersonagemScreen() {
                     BBA
                   </div>
                 </div>
+              </div>
+
+              {/* Resumo da arma equipada */}
+              <div className="rounded-xl border border-zinc-800/80 bg-black/60 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">
+                    {armaSelecionada.nome}
+                  </span>
+                  <span className="font-mono text-[#f40034]">
+                    {armaSelecionada.dado_dano}
+                    {resumoCalculado.danoBonusTotal !== 0
+                      ? formatarMod(resumoCalculado.danoBonusTotal)
+                      : ""}
+                  </span>
+                </div>
+                <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
+                  Crítico {armaSelecionada.critico} •{" "}
+                  {armaSelecionada.tipo_dano}
+                </p>
               </div>
 
               {/* TRs e Perícias */}
@@ -1477,7 +2002,37 @@ export function NovoPersonagemScreen() {
                     {resumoCalculado.pontosPericiaNivel1} pts
                   </span>
                 </div>
+                {resumoCalculado.penalidadeArmaduraTotal < 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">Penalidade de Armadura</span>
+                    <span className="font-mono font-semibold tabular-nums text-amber-400">
+                      {resumoCalculado.penalidadeArmaduraTotal}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {/* Alerta de Falha Arcana para Conjuradores Arcanos */}
+              {ehConjuradorArcano && resumoCalculado.falhaArcanaTotal > 0 && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div>
+                    <p className="font-semibold text-amber-300">
+                      Alerta de Falha Arcana:{" "}
+                      <span className="font-mono">
+                        {resumoCalculado.falhaArcanaTotal}%
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-amber-200/80">
+                      Armadura/escudo equipado impõe chance de falha ao conjurar
+                      magias arcanas com componente gestual.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {feedback && (
                 <div

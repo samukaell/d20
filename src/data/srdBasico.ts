@@ -7,13 +7,13 @@ export interface ModificadorSrd {
 export interface PreRequisitoRegra {
   tipo: "bba" | "atributo" | "pericia" | "talento" | "nivel_classe" | "conjuracao";
   chave?: string;
-  minimo: number;
+  minimo?: number;
 }
 
 export interface RegraSrdBasica {
   id: string;
   slug_canonico: string;
-  tipo: "raca" | "classe" | "magia" | "talento";
+  tipo: "raca" | "classe" | "magia" | "talento" | "item";
   nome_pt: string;
   nome_en: string;
   livro_origem: string;
@@ -21,7 +21,17 @@ export interface RegraSrdBasica {
   regra_json: {
     descricao?: string;
     categoria?: string;
+    subtipo?: string;
+    slot?: string;
     pre_requisitos?: PreRequisitoRegra[];
+    // Armadura / Escudo
+    bonus_ca?: number;
+    destreza_max?: number | null;
+    destreza_maxima?: number | null;
+    penalidade_armadura?: number;
+    falha_arcana?: number;
+    chance_falha_arcana?: number;
+    reduz_deslocamento?: boolean;
     // Raça
     tamanho?:
       | "miudo"

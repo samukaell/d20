@@ -324,7 +324,8 @@ const SIGLAS_ATRIBUTO: Record<string, string> = {
 
 export function validarPreRequisitosTalento(
   preRequisitos: PreRequisitoRegra[] | undefined,
-  ctx: ContextoValidacaoTalento
+  ctx: ContextoValidacaoTalento,
+  catalogoTalentos: RegraSrdBasica[] = []
 ): { atendido: boolean; faltando: string[] } {
   if (!Array.isArray(preRequisitos) || preRequisitos.length === 0) {
     return { atendido: true, faltando: [] };
@@ -333,20 +334,22 @@ export function validarPreRequisitosTalento(
   const faltando: string[] = [];
 
   for (const req of preRequisitos) {
+    const minimo = req.minimo ?? 1;
+
     if (req.tipo === "bba") {
-      if (ctx.bba < req.minimo) {
-        faltando.push(`BBA +${req.minimo}`);
+      if (ctx.bba < minimo) {
+        faltando.push(`BBA +${minimo}`);
       }
     } else if (req.tipo === "atributo" && req.chave) {
       const val = ctx.atributosTotais[req.chave] ?? 0;
-      if (val < req.minimo) {
+      if (val < minimo) {
         const sigla = SIGLAS_ATRIBUTO[req.chave] ?? req.chave.toUpperCase();
-        faltando.push(`${sigla} ${req.minimo}`);
+        faltando.push(`${sigla} ${minimo}`);
       }
     } else if (req.tipo === "pericia" && req.chave) {
       const grad = ctx.graduacoes[req.chave] ?? 0;
-      if (grad < req.minimo) {
-        faltando.push(`${req.chave} ${req.minimo} grad.`);
+      if (grad < minimo) {
+        faltando.push(`${req.chave} ${minimo} grad.`);
       }
     } else if (req.tipo === "talento" && req.chave) {
       const chaveNorm = req.chave.toLowerCase();
@@ -354,7 +357,7 @@ export function validarPreRequisitosTalento(
         ctx.talentosEscolhidosSlugs.has(chaveNorm) ||
         ctx.talentosEscolhidosNomes.has(chaveNorm);
       if (!tem) {
-        const ref = TALENTOS_SRD_35.find(
+        const ref = catalogoTalentos.find(
           (t) =>
             t.slug_canonico.toLowerCase() === chaveNorm ||
             t.nome_pt.toLowerCase() === chaveNorm
@@ -366,8 +369,8 @@ export function validarPreRequisitosTalento(
         faltando.push("Conjurador");
       }
     } else if (req.tipo === "nivel_classe") {
-      if (ctx.nivelPersonagem < req.minimo) {
-        faltando.push(`Nível ${req.minimo}`);
+      if (ctx.nivelPersonagem < minimo) {
+        faltando.push(`Nível ${minimo}`);
       }
     }
   }
