@@ -9,11 +9,11 @@ Este documento define a identidade visual, os tokens de design, a tipografia e a
 - **Nome da Aplicação:** `d20`
 - **Sistema Alvo:** Dungeons & Dragons 3.5 (com selo oficial da edição 3.5)
 - **Logotipo Principal (`<D20Logo />`):**
-  - Ícone geométrico de um dado **d20 (icosaedro)** exibindo o número **20** na face frontal.
-  - Construído com a cor primária `#f71568` na face principal e variações progressivamente mais escuras da mesma cor nas faces adjacentes para criar volume e profundidade sobre o fundo preto.
+  - Ícone geométrico de um dado **d20 (icosaedro)** exibindo o número **20** na face frontal (interativo na tela de login/cadastro, girando ao clicar para rolar de 1 a 20).
+  - Construído com a cor secundária/accent `#f40034` na face principal e variações progressivamente mais escuras da mesma cor nas faces adjacentes para criar volume e profundidade sobre o fundo preto.
 - **Selo Oficial D&D 3.5:**
   - Referência oficial: `https://logos-world.net/wp-content/uploads/2021/12/Dungeons-Dragons-Logo-2000.png`
-  - Utilizado como emblema complementar de edição na tela de login e cabeçalhos institucionais.
+  - Utilizado na documentação (`README.md`).
 
 ---
 
@@ -28,20 +28,20 @@ A interface é **Dark Mode Nativo**, otimizada para leitura em ambientes de mesa
 | `--bg-surface` | `#09090b` | Cards, painéis e containers elevados |
 | `--bg-surface-elevated` | `#121216` | Inputs, botões secundários e modais |
 | `--border-subtle` | `#202026` | Divisores e bordas padrão |
-| `--border-accent` | `rgba(247, 21, 104, 0.35)` | Bordas em foco, hover ou destaque |
+| `--border-accent` | `rgba(244, 0, 52, 0.35)` | Bordas em foco, hover ou destaque |
 
-### Cor Primária (Accent `#f71568`) e Escala do d20
+### Cor Secundária (Accent `#f40034`) e Escala do d20
 | Token | Hex | Uso |
 | :--- | :--- | :--- |
-| `--primary` | `#f71568` | Ação primária, face principal do d20, links ativos |
-| `--primary-hover` | `#ff2e7a` | Estado hover de botões primários e brilho de arestas |
-| `--primary-active` | `#d40e57` | Estado pressed/active |
-| `--d20-facet-1` | `#f71568` | Face frontal (número 20) |
-| `--d20-facet-2` | `#cf1056` | Faces superiores/laterais iluminadas |
-| `--d20-facet-3` | `#a60c45` | Faces intermediárias |
-| `--d20-facet-4` | `#7d0833` | Faces de meia-sombra |
-| `--d20-facet-5` | `#540522` | Faces de sombra profunda |
-| `--d20-facet-6` | `#330315` | Base e facetas mais escuras |
+| `--primary` | `#f40034` | Ação primária, face principal do d20, links ativos |
+| `--primary-hover` | `#ff1f4f` | Estado hover de botões primários e brilho de arestas |
+| `--primary-active` | `#cc002b` | Estado pressed/active |
+| `--d20-facet-1` | `#f40034` | Face frontal (número 20) |
+| `--d20-facet-2` | `#cc002b` | Faces superiores/laterais iluminadas |
+| `--d20-facet-3` | `#a30022` | Faces intermediárias |
+| `--d20-facet-4` | `#7a001a` | Faces de meia-sombra |
+| `--d20-facet-5` | `#520011` | Faces de sombra profunda |
+| `--d20-facet-6` | `#33000b` | Base e facetas mais escuras |
 
 ### Tipografia & Estados Semânticos
 | Token | Hex | Uso |

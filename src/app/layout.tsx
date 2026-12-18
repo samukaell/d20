@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "d20 — Gerenciador de Ficha D&D 3.5",
+  title: "d20",
   description:
     "Criação, evolução e gerenciamento em tempo real de fichas de Dungeons & Dragons 3.5.",
 };
@@ -31,7 +31,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="pt-BR"
       className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-black text-white selection:bg-[#f71568] selection:text-white">
+      <body className="min-h-full flex flex-col bg-black text-white selection:bg-[#f40034] selection:text-white">
         {children}
       </body>
     </html>

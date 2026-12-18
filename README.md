@@ -34,7 +34,7 @@ O **d20** foi projetado para uso real na mesa de jogo, combinando:
 
 ## Identidade Visual
 
-Toda a documentação de cores (`#000000` + `#f71568`), construção do logotipo **d20**, tipografia e breakpoints para Smartphone, Tablet e Desktop está centralizada em [`DESIGN_SYSTEM.md`](./DESIGN_SYSTEM.md).
+Toda a documentação de cores (`#000000` + `#f40034`), construção do logotipo **d20**, tipografia e breakpoints para Smartphone, Tablet e Desktop está centralizada em [`DESIGN_SYSTEM.md`](./DESIGN_SYSTEM.md).
 
 ---
 

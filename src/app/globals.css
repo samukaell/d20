@@ -5,9 +5,9 @@
   --bg-surface: #09090b;
   --bg-surface-elevated: #121216;
   --border-subtle: #202026;
-  --primary: #f71568;
-  --primary-hover: #ff2e7a;
-  --primary-active: #d40e57;
+  --primary: #f40034;
+  --primary-hover: #ff1f4f;
+  --primary-active: #cc002b;
   --text-primary: #ffffff;
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
@@ -39,4 +39,23 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+}
+
+@keyframes d20-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(220deg) scale(1.12);
+  }
+  70% {
+    transform: rotate(620deg) scale(0.95);
+  }
+  100% {
+    transform: rotate(720deg) scale(1);
+  }
+}
+
+.animate-d20-spin {
+  animation: d20-spin 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }

@@ -1,0 +1,22 @@
+<svg width="120" height="120" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="d20-icon-front" x1="60" y1="30" x2="60" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff1f4f" />
+      <stop offset="45%" stop-color="#f40034" />
+      <stop offset="100%" stop-color="#cc002b" />
+    </linearGradient>
+  </defs>
+  <g stroke="#ff4d73" stroke-opacity="0.35" stroke-width="1.2" stroke-linejoin="round">
+    <polygon points="60,6 15,32 60,30" fill="#cc002b" />
+    <polygon points="60,6 105,32 60,30" fill="#a30022" />
+    <polygon points="15,32 15,84 31,82" fill="#7a001a" />
+    <polygon points="15,32 60,30 31,82" fill="#b80027" />
+    <polygon points="105,32 60,30 89,82" fill="#8f001e" />
+    <polygon points="105,32 105,84 89,82" fill="#520011" />
+    <polygon points="15,84 60,114 31,82" fill="#42000e" />
+    <polygon points="105,84 60,114 89,82" fill="#33000b" />
+    <polygon points="31,82 89,82 60,114" fill="#630015" />
+    <polygon points="60,30 31,82 89,82" fill="url(#d20-icon-front)" stroke="#ff5c7f" stroke-opacity="0.7" stroke-width="1.5" />
+  </g>
+  <text x="60" y="70" text-anchor="middle" fill="#FFFFFF" font-size="25" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">20</text>
+</svg>
