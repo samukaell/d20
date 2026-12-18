@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://logos-world.net/wp-content/uploads/2021/12/Dungeons-Dragons-Logo-2000.png" alt="Dungeons & Dragons 3.5" width="320" />
+</p>
+
 # d20 — Gerenciador de Ficha D&D 3.5
 
 Aplicação multiplataforma (**Web Responsiva + Android via Capacitor**) para criação, evolução e gerenciamento em tempo real de fichas de **Dungeons & Dragons 3.5**, com suporte a multiclasse, classes de prestígio, suplementos e funcionamento *offline-first*.
