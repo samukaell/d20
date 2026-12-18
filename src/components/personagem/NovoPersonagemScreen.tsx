@@ -64,6 +64,12 @@ interface CampanhaOpcao {
   nome: string;
 }
 
+interface NivelConfig {
+  classe_id: string;
+  pv_rolado: number;
+  melhoria_atributo: ChaveAtributo | null;
+}
+
 const ATRIBUTOS_META: Array<{
   chave: ChaveAtributo;
   sigla: string;
@@ -107,6 +113,22 @@ function calcularModificador(valor: number): number {
 
 function formatarMod(valor: number): string {
   return valor >= 0 ? `+${valor}` : `${valor}`;
+}
+
+function dobrarMargemCritico(critico: string): string {
+  const matchIntervalo = critico.match(/^(\d+)-20\/(x\d+)$/i);
+  if (matchIntervalo) {
+    const inicio = Number(matchIntervalo[1]);
+    const mult = matchIntervalo[2];
+    const tamanhoAtual = 21 - inicio;
+    const novoInicio = Math.max(2, 21 - tamanhoAtual * 2);
+    return `${novoInicio}-20/${mult}`;
+  }
+  const matchSimples = critico.match(/^(x\d+)$/i);
+  if (matchSimples) {
+    return `19-20/${matchSimples[1]}`;
+  }
+  return critico;
 }
 
 function rolar4d6DescartaMenor(): number {
@@ -172,7 +194,7 @@ export function NovoPersonagemScreen() {
   const [campanhaId, setCampanhaId] = useState("");
   const [tendencia, setTendencia] = useState("Neutro");
   const [racaId, setRacaId] = useState("");
-  const [classeId, setClasseId] = useState("");
+  const [niveisConfig, setNiveisConfig] = useState<NivelConfig[]>([]);
   const [tamanho, setTamanho] = useState<TamanhoDnd>("medio");
   const [usarBbaFracionario, setUsarBbaFracionario] = useState(false);
 
@@ -225,7 +247,7 @@ export function NovoPersonagemScreen() {
       supabase
         .from("regras_compendio")
         .select("id, slug_canonico, tipo, nome_pt, nome_en, livro_origem, escopo, regra_json")
-        .in("tipo", ["raca", "classe", "magia", "talento", "item"])
+        .in("tipo", ["raca", "classe", "prestigio", "magia", "talento", "item"])
         .is("deletado_em", null)
         .order("nome_pt", { ascending: true }),
     ]);
@@ -241,7 +263,9 @@ export function NovoPersonagemScreen() {
 
     const regrasBanco = (regrasRes.data as RegraSrdBasica[] | null) ?? [];
     const racasBanco = regrasBanco.filter((r) => r.tipo === "raca");
-    const classesBanco = regrasBanco.filter((r) => r.tipo === "classe");
+    const classesBanco = regrasBanco.filter(
+      (r) => r.tipo === "classe" || (r.tipo as string) === "prestigio"
+    );
     const magias = regrasBanco.filter((r) => r.tipo === "magia");
     const talentos = regrasBanco.filter((r) => r.tipo === "talento");
     const itens = regrasBanco.filter((r) => r.tipo === "item");
@@ -262,9 +286,16 @@ export function NovoPersonagemScreen() {
     }
 
     if (classesBanco.length > 0) {
-      setClasseId(classesBanco[0].id);
+      const primeiraClasse = classesBanco[0];
+      setNiveisConfig([
+        {
+          classe_id: primeiraClasse.id,
+          pv_rolado: primeiraClasse.regra_json?.dado_vida ?? 8,
+          melhoria_atributo: null,
+        },
+      ]);
     } else {
-      setClasseId("");
+      setNiveisConfig([]);
     }
 
     setCarregando(false);
@@ -282,41 +313,65 @@ export function NovoPersonagemScreen() {
     [racas, racaId]
   );
 
-  const classeSelecionada = useMemo(
-    () => classes.find((c) => c.id === classeId) ?? classes[0],
-    [classes, classeId]
-  );
+  const nivelTotal = Math.max(1, niveisConfig.length);
 
-  // Perícias de classe (do banco ou referência SRD 3.5)
-  const periciasDaClasseSet = useMemo(
-    () =>
-      obterPericiasDeClasse(
-        classeSelecionada?.nome_pt,
-        classeSelecionada?.slug_canonico,
-        classeSelecionada?.regra_json?.pericias_de_classe
-      ),
-    [classeSelecionada]
-  );
-
-  // Verifica se a classe conjura no nível 1 (nivel_conjurador_inicio <= 1)
-  const ehConjuradorNivel1 = useMemo(() => {
-    if (!classeSelecionada) return false;
-    const nivelInicio = classeSelecionada.regra_json?.nivel_conjurador_inicio;
-    if (typeof nivelInicio === "number") {
-      return nivelInicio <= 1;
-    }
-    if (classeSelecionada.regra_json?.atributo_conjuracao) {
-      const norm = `${classeSelecionada.nome_pt} ${classeSelecionada.slug_canonico}`
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
-      if (norm.includes("paladino") || norm.includes("ranger")) {
-        return false;
+  // Agrupamento de níveis por classe (ex.: Guerreiro 4 / Mago 1)
+  const resumoClasses = useMemo(() => {
+    const mapa = new Map<string, { classe: RegraSrdBasica; niveis: number }>();
+    for (const nv of niveisConfig) {
+      const cls = classes.find((c) => c.id === nv.classe_id);
+      if (!cls) continue;
+      const atual = mapa.get(cls.id);
+      if (atual) {
+        atual.niveis += 1;
+      } else {
+        mapa.set(cls.id, { classe: cls, niveis: 1 });
       }
-      return true;
     }
-    return false;
-  }, [classeSelecionada]);
+    return Array.from(mapa.values());
+  }, [niveisConfig, classes]);
+
+  const classeSelecionada = useMemo(
+    () => resumoClasses[0]?.classe ?? classes[0],
+    [resumoClasses, classes]
+  );
+
+  // Perícias de classe: união de todas as classes do personagem
+  const periciasDaClasseSet = useMemo(() => {
+    const uniao = new Set<string>();
+    for (const { classe } of resumoClasses) {
+      const setClasse = obterPericiasDeClasse(
+        classe.nome_pt,
+        classe.slug_canonico,
+        classe.regra_json?.pericias_de_classe
+      );
+      for (const p of setClasse) uniao.add(p);
+    }
+    return uniao;
+  }, [resumoClasses]);
+
+  // Verifica quais classes do personagem já conjuram no nível atual (nivel_conjurador_inicio <= nivelNaClasse)
+  const classesConjuradorasAtivas = useMemo(() => {
+    return resumoClasses.filter(({ classe, niveis }) => {
+      const nivelInicio = classe.regra_json?.nivel_conjurador_inicio;
+      if (typeof nivelInicio === "number") {
+        return nivelInicio <= niveis;
+      }
+      if (classe.regra_json?.atributo_conjuracao) {
+        const norm = `${classe.nome_pt} ${classe.slug_canonico}`
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "");
+        if (norm.includes("paladino") || norm.includes("ranger")) {
+          return niveis >= 4;
+        }
+        return true;
+      }
+      return false;
+    });
+  }, [resumoClasses]);
+
+  const ehConjuradorNivel1 = classesConjuradorasAtivas.length > 0;
 
   // Magias 100% da API (public.regras_compendio)
   const todasMagiasUnificadas = useMemo(() => {
@@ -328,9 +383,9 @@ export function NovoPersonagemScreen() {
     });
   }, [magiasBanco]);
 
-  // Magias disponíveis no nível 1 (círculo 0 e 1) somando API + SRD 3.5
+  // Magias disponíveis para as classes conjuradoras ativas no nível atual
   const magiasDisponiveis = useMemo(() => {
-    if (!ehConjuradorNivel1 || !classeSelecionada) return [];
+    if (!ehConjuradorNivel1) return [];
 
     const norm = (s: string) =>
       s
@@ -338,44 +393,56 @@ export function NovoPersonagemScreen() {
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "");
 
-    const classeNomeNorm = norm(classeSelecionada.nome_pt);
-    const classeSlugNorm = norm(classeSelecionada.slug_canonico);
+    const circuloMaxGeral = Math.max(
+      1,
+      ...classesConjuradorasAtivas.map(({ niveis }) =>
+        Math.min(9, Math.ceil(niveis / 2))
+      )
+    );
 
     return todasMagiasUnificadas.filter((m) => {
       const json = m.regra_json;
       const circulo = typeof json?.circulo === "number" ? json.circulo : null;
 
-      // Se a magia informar circulo_por_classe, valida pela classe atual
-      if (json?.circulo_por_classe && typeof json.circulo_por_classe === "object") {
-        const entrada = Object.entries(json.circulo_por_classe).find(([k]) => {
-          const kn = norm(k);
-          return (
-            classeNomeNorm.includes(kn) ||
-            classeSlugNorm.includes(kn) ||
-            kn.includes(classeNomeNorm)
-          );
-        });
-        if (!entrada) return false;
-        return entrada[1] <= 1;
-      }
+      return classesConjuradorasAtivas.some(({ classe, niveis }) => {
+        const classeNomeNorm = norm(classe.nome_pt);
+        const classeSlugNorm = norm(classe.slug_canonico);
+        const circuloMaxClasse = Math.min(9, Math.ceil(niveis / 2));
 
-      // Se a magia informar lista de classes, filtra pela classe atual
-      if (Array.isArray(json?.classes) && json.classes.length > 0) {
-        const pertence = json.classes.some((c) => {
-          const cn = norm(c);
-          return (
-            classeNomeNorm.includes(cn) ||
-            classeSlugNorm.includes(cn) ||
-            cn.includes(classeNomeNorm)
+        if (
+          json?.circulo_por_classe &&
+          typeof json.circulo_por_classe === "object"
+        ) {
+          const entrada = Object.entries(json.circulo_por_classe).find(
+            ([k]) => {
+              const kn = norm(k);
+              return (
+                classeNomeNorm.includes(kn) ||
+                classeSlugNorm.includes(kn) ||
+                kn.includes(classeNomeNorm)
+              );
+            }
           );
-        });
-        if (!pertence) return false;
-      }
+          if (!entrada) return false;
+          return entrada[1] <= circuloMaxClasse;
+        }
 
-      // Nível 1 conjura círculos 0 e 1
-      return circulo === null || circulo <= 1;
+        if (Array.isArray(json?.classes) && json.classes.length > 0) {
+          const pertence = json.classes.some((c) => {
+            const cn = norm(c);
+            return (
+              classeNomeNorm.includes(cn) ||
+              classeSlugNorm.includes(cn) ||
+              cn.includes(classeNomeNorm)
+            );
+          });
+          if (!pertence) return false;
+        }
+
+        return circulo === null || circulo <= circuloMaxGeral;
+      });
     });
-  }, [ehConjuradorNivel1, classeSelecionada, todasMagiasUnificadas]);
+  }, [ehConjuradorNivel1, classesConjuradorasAtivas, todasMagiasUnificadas]);
 
   // Modificadores raciais nos atributos
   const modsRaciais = useMemo(() => {
@@ -607,15 +674,42 @@ export function NovoPersonagemScreen() {
     return atrib === "inteligencia" || atrib === "carisma";
   }, [ehConjuradorNivel1, classeSelecionada]);
 
-  // Cálculos derivados em tempo real (Nível 1 - D&D 3.5 + Modificadores de Talentos)
+  // Cálculos derivados em tempo real (Multiclasse D&D 3.5 + Modificadores de Talentos)
   const resumoCalculado = useMemo(() => {
+    // Soma melhorias de atributo dos níveis 4, 8, 12, 16, 20
+    const melhoriasNivel: Record<ChaveAtributo, number> = {
+      forca: 0,
+      destreza: 0,
+      constituicao: 0,
+      inteligencia: 0,
+      sabedoria: 0,
+      carisma: 0,
+    };
+    niveisConfig.forEach((nv, idx) => {
+      const numeroNivel = idx + 1;
+      if (numeroNivel % 4 === 0 && nv.melhoria_atributo) {
+        melhoriasNivel[nv.melhoria_atributo] += 1;
+      }
+    });
+
     const totais: Record<ChaveAtributo, number> = {
-      forca: atributosBase.forca + modsRaciais.forca,
-      destreza: atributosBase.destreza + modsRaciais.destreza,
-      constituicao: atributosBase.constituicao + modsRaciais.constituicao,
-      inteligencia: atributosBase.inteligencia + modsRaciais.inteligencia,
-      sabedoria: atributosBase.sabedoria + modsRaciais.sabedoria,
-      carisma: atributosBase.carisma + modsRaciais.carisma,
+      forca: atributosBase.forca + modsRaciais.forca + melhoriasNivel.forca,
+      destreza:
+        atributosBase.destreza + modsRaciais.destreza + melhoriasNivel.destreza,
+      constituicao:
+        atributosBase.constituicao +
+        modsRaciais.constituicao +
+        melhoriasNivel.constituicao,
+      inteligencia:
+        atributosBase.inteligencia +
+        modsRaciais.inteligencia +
+        melhoriasNivel.inteligencia,
+      sabedoria:
+        atributosBase.sabedoria +
+        modsRaciais.sabedoria +
+        melhoriasNivel.sabedoria,
+      carisma:
+        atributosBase.carisma + modsRaciais.carisma + melhoriasNivel.carisma,
     };
 
     const modFor = calcularModificador(totais.forca);
@@ -625,9 +719,40 @@ export function NovoPersonagemScreen() {
     const modSab = calcularModificador(totais.sabedoria);
     const modCar = calcularModificador(totais.carisma);
 
+    // BBA multiclasse: padrão vs. fracionário
+    let bba = 0;
+    if (usarBbaFracionario) {
+      let somaFracionaria = 0;
+      for (const { classe, niveis } of resumoClasses) {
+        somaFracionaria += niveis * (classe.regra_json?.taxa_bba ?? 1.0);
+      }
+      bba = Math.floor(somaFracionaria);
+    } else {
+      for (const { classe, niveis } of resumoClasses) {
+        bba += Math.floor(niveis * (classe.regra_json?.taxa_bba ?? 1.0));
+      }
+    }
+
+    // TRs base multiclasse (bom: 2 + floor(n/2), ruim: floor(n/3))
+    let fortBase = 0;
+    let refBase = 0;
+    let vonBase = 0;
+    for (const { classe, niveis } of resumoClasses) {
+      fortBase +=
+        classe.regra_json?.tr_fortitude === "bom"
+          ? 2 + Math.floor(niveis / 2)
+          : Math.floor(niveis / 3);
+      refBase +=
+        classe.regra_json?.tr_reflexos === "bom"
+          ? 2 + Math.floor(niveis / 2)
+          : Math.floor(niveis / 3);
+      vonBase +=
+        classe.regra_json?.tr_vontade === "bom"
+          ? 2 + Math.floor(niveis / 2)
+          : Math.floor(niveis / 3);
+    }
+
     const dadoVida = classeSelecionada?.regra_json?.dado_vida ?? 8;
-    const taxaBba = classeSelecionada?.regra_json?.taxa_bba ?? 1.0;
-    const bba = Math.floor(1 * taxaBba);
     const modTamanho =
       TAMANHOS.find((t) => t.valor === tamanho)?.modCa ?? 0;
 
@@ -640,6 +765,7 @@ export function NovoPersonagemScreen() {
     let bonusCa = 0;
     let bonusAtaque = 0;
     let bonusDano = 0;
+    let dobrarCritico = false;
     let usaDestrezaNoAtaque = armaSelecionada.tipo === "distancia";
 
     const ctxEval = {
@@ -651,7 +777,7 @@ export function NovoPersonagemScreen() {
         sabedoria: modSab,
         carisma: modCar,
       },
-      nivel: { total: 1 },
+      nivel: { total: nivelTotal },
       bba,
       arma: {
         id: armaSelecionada.id,
@@ -676,7 +802,6 @@ export function NovoPersonagemScreen() {
 
       const mods = talento.regra_json?.modificadores ?? [];
 
-      // Verifica Acuidade com Arma (usa DES em armas leves ou sabre/chicote/corrente_com_cravos)
       if (
         normNome.includes("acuidade com arma") ||
         normNome.includes("weapon finesse")
@@ -690,7 +815,6 @@ export function NovoPersonagemScreen() {
         }
       }
 
-      // Verifica Foco em Arma vinculado à arma escolhida no talento
       if (
         normNome.includes("foco em arma") ||
         normNome.includes("weapon focus")
@@ -698,6 +822,28 @@ export function NovoPersonagemScreen() {
         const armaDoTalento = talentoArmaAlvo[talento.id];
         if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
           bonusAtaque += 1;
+          continue;
+        }
+      }
+
+      if (
+        normNome.includes("especializacao em arma") ||
+        normNome.includes("weapon specialization")
+      ) {
+        const armaDoTalento = talentoArmaAlvo[talento.id];
+        if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
+          bonusDano += 2;
+          continue;
+        }
+      }
+
+      if (
+        normNome.includes("sucesso decisivo aprimorado") ||
+        normNome.includes("improved critical")
+      ) {
+        const armaDoTalento = talentoArmaAlvo[talento.id];
+        if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
+          dobrarCritico = true;
           continue;
         }
       }
@@ -712,7 +858,7 @@ export function NovoPersonagemScreen() {
           if (mod.alvo === "pv.maximo" || mod.alvo === "pv.total" || mod.alvo === "pv.bonus") {
             bonusPv += val;
           } else if (mod.alvo === "pv.por_nivel") {
-            bonusPv += val * 1;
+            bonusPv += val * nivelTotal;
           } else if (mod.alvo === "iniciativa") {
             bonusIniciativa += val;
           } else if (mod.alvo === "tr.fortitude") {
@@ -738,9 +884,8 @@ export function NovoPersonagemScreen() {
           }
         }
       } else {
-        // Fallback semântico caso o talento no banco ainda não tenha modificadores[] preenchido
         if (normNome.includes("vitalidade aprimorada") || normNome.includes("improved toughness")) {
-          bonusPv += 1;
+          bonusPv += nivelTotal;
         } else if (normNome.includes("vitalidade") || normNome.includes("toughness")) {
           bonusPv += 3;
         } else if (normNome.includes("iniciativa aprimorada") || normNome.includes("improved initiative")) {
@@ -755,7 +900,15 @@ export function NovoPersonagemScreen() {
       }
     }
 
-    const pvMaximo = Math.max(1, dadoVida + modCon) + bonusPv;
+    // PV Máximo multiclasse com ajuste retroativo de Constituição (mínimo 1 por nível)
+    const pvNiveis =
+      niveisConfig.length > 0
+        ? niveisConfig.reduce(
+            (acc, nv) => acc + Math.max(1, nv.pv_rolado + modCon),
+            0
+          )
+        : Math.max(1, dadoVida + modCon);
+    const pvMaximo = pvNiveis + bonusPv;
 
     // Aplica armadura, escudo e limite máximo de Destreza na CA
     const bonusArmadura = armaduraSelecionada?.bonusCa ?? 0;
@@ -795,19 +948,31 @@ export function NovoPersonagemScreen() {
         : 0;
     const danoBonusTotal = modDanoFor + bonusDano;
 
-    const fortBase =
-      classeSelecionada?.regra_json?.tr_fortitude === "bom" ? 2 : 0;
-    const refBase =
-      classeSelecionada?.regra_json?.tr_reflexos === "bom" ? 2 : 0;
-    const vonBase =
-      classeSelecionada?.regra_json?.tr_vontade === "bom" ? 2 : 0;
-
-    const pontosClasse =
-      classeSelecionada?.regra_json?.pontos_pericia_por_nivel ?? 2;
-    const bonusRacaPericia =
+    // Pontos de perícia totais acumulados em todos os níveis (D&D 3.5)
+    const bonusRacaNivel1 =
       racaSelecionada?.regra_json?.pontos_pericia_extra_nivel_1 ?? 0;
-    const pontosPericiaNivel1 =
-      Math.max(1, pontosClasse + modInt) * 4 + bonusRacaPericia;
+    const bonusRacaPorNivel =
+      racaSelecionada?.regra_json?.pontos_pericia_extra_por_nivel ?? 0;
+
+    let pontosPericiaNivel1 = 0;
+    if (niveisConfig.length > 0) {
+      niveisConfig.forEach((nv, idx) => {
+        const cls = classes.find((c) => c.id === nv.classe_id);
+        const ptsClasse = cls?.regra_json?.pontos_pericia_por_nivel ?? 2;
+        if (idx === 0) {
+          pontosPericiaNivel1 +=
+            Math.max(1, ptsClasse + modInt) * 4 + bonusRacaNivel1;
+        } else {
+          pontosPericiaNivel1 +=
+            Math.max(1, ptsClasse + modInt) + bonusRacaPorNivel;
+        }
+      });
+    } else {
+      const ptsClasse =
+        classeSelecionada?.regra_json?.pontos_pericia_por_nivel ?? 2;
+      pontosPericiaNivel1 =
+        Math.max(1, ptsClasse + modInt) * 4 + bonusRacaNivel1;
+    }
 
     const deslocamentoBase =
       racaSelecionada?.regra_json?.deslocamento_metros ?? 9;
@@ -816,6 +981,20 @@ export function NovoPersonagemScreen() {
         ? Math.min(deslocamentoBase, 6)
         : Math.min(deslocamentoBase, 9)
       : deslocamentoBase;
+
+    // Rotina de ataque iterativo (ex: BBA 11 -> +11/+6/+1)
+    const ataquesIterativos: number[] = [ataqueTotal];
+    let bbaRestante = bba - 5;
+    while (bbaRestante >= 1) {
+      ataquesIterativos.push(
+        bbaRestante + modAtributoAtaque + modTamanho + bonusAtaque
+      );
+      bbaRestante -= 5;
+    }
+
+    const criticoEfetivo = dobrarCritico
+      ? dobrarMargemCritico(armaSelecionada.critico)
+      : armaSelecionada.critico;
 
     return {
       totais,
@@ -831,7 +1010,9 @@ export function NovoPersonagemScreen() {
       pvMaximo,
       bba,
       ataqueTotal,
+      ataquesIterativos,
       danoBonusTotal,
+      criticoEfetivo,
       caBase,
       penalidadeArmaduraTotal,
       falhaArcanaTotal,
@@ -843,6 +1024,11 @@ export function NovoPersonagemScreen() {
       deslocamento,
     };
   }, [
+    niveisConfig,
+    resumoClasses,
+    classes,
+    nivelTotal,
+    usarBbaFracionario,
     atributosBase,
     modsRaciais,
     classeSelecionada,
@@ -884,7 +1070,7 @@ export function NovoPersonagemScreen() {
 
   const alterarGraduacao = (periciaId: string, delta: number) => {
     const ehClasse = periciasDaClasseSet.has(periciaId);
-    const teto = ehClasse ? 4 : 2; // Nível 1: classe = nv+3 (4), cruzada = (nv+3)/2 (2)
+    const teto = ehClasse ? nivelTotal + 3 : Math.floor((nivelTotal + 3) / 2);
     const custo = ehClasse ? 1 : 2;
 
     setGraduacoes((prev) => {
@@ -908,20 +1094,99 @@ export function NovoPersonagemScreen() {
     );
   }, [talentosBanco]);
 
-  // Quantidade de talentos no nível 1: 1 (nível 1) + bônus racial (ex: Humano) + bônus de classe (ex: Guerreiro)
+  // Quantidade de talentos no nível atual: 1 + floor(nv/3) + bônus racial + bônus de classes multiclasse
   const talentosPorOrigem = useMemo(() => {
-    const baseNivel1 = 1;
+    const baseNivel1 = 1 + Math.floor(nivelTotal / 3);
     const bonusRaca = racaSelecionada?.regra_json?.talento_extra_nivel_1
       ? 1
       : 0;
-    const bonusClasse = calcularTalentosBonusClasseNivel1(classeSelecionada);
+
+    let bonusClasse = 0;
+    for (const { classe, niveis } of resumoClasses) {
+      const norm = `${classe.nome_pt} ${classe.slug_canonico}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      if (norm.includes("guerreiro") || norm.includes("fighter")) {
+        bonusClasse += 1 + Math.floor(niveis / 2);
+      } else if (norm.includes("monge") || norm.includes("monk")) {
+        bonusClasse +=
+          (niveis >= 1 ? 1 : 0) +
+          (niveis >= 2 ? 1 : 0) +
+          (niveis >= 6 ? 1 : 0);
+      } else {
+        bonusClasse += calcularTalentosBonusClasseNivel1(classe);
+      }
+    }
+
     return {
       baseNivel1,
       bonusRaca,
       bonusClasse,
       total: baseNivel1 + bonusRaca + bonusClasse,
     };
-  }, [racaSelecionada, classeSelecionada]);
+  }, [nivelTotal, racaSelecionada, resumoClasses]);
+
+  const adicionarNivel = () => {
+    if (niveisConfig.length >= 20 || classes.length === 0) return;
+    const ultimaClasseId =
+      niveisConfig[niveisConfig.length - 1]?.classe_id ?? classes[0].id;
+    const cls = classes.find((c) => c.id === ultimaClasseId) ?? classes[0];
+    const dv = cls.regra_json?.dado_vida ?? 8;
+    const pvMedio = Math.floor(dv / 2) + 1;
+    setNiveisConfig((prev) => [
+      ...prev,
+      { classe_id: cls.id, pv_rolado: pvMedio, melhoria_atributo: null },
+    ]);
+  };
+
+  const removerUltimoNivel = () => {
+    if (niveisConfig.length <= 1) return;
+    setNiveisConfig((prev) => prev.slice(0, -1));
+  };
+
+  const atualizarClasseNivel = (idx: number, novaClasseId: string) => {
+    const cls = classes.find((c) => c.id === novaClasseId);
+    const dv = cls?.regra_json?.dado_vida ?? 8;
+    setNiveisConfig((prev) =>
+      prev.map((nv, i) =>
+        i === idx
+          ? {
+              ...nv,
+              classe_id: novaClasseId,
+              pv_rolado: i === 0 ? dv : Math.floor(dv / 2) + 1,
+            }
+          : nv
+      )
+    );
+  };
+
+  const atualizarPvNivel = (idx: number, novoPv: number) => {
+    const cls = classes.find((c) => c.id === niveisConfig[idx]?.classe_id);
+    const dv = cls?.regra_json?.dado_vida ?? 12;
+    const clamped = Math.min(dv, Math.max(1, novoPv));
+    setNiveisConfig((prev) =>
+      prev.map((nv, i) => (i === idx ? { ...nv, pv_rolado: clamped } : nv))
+    );
+  };
+
+  const rolarPvNivel = (idx: number) => {
+    const cls = classes.find((c) => c.id === niveisConfig[idx]?.classe_id);
+    const dv = cls?.regra_json?.dado_vida ?? 8;
+    const rolado = Math.floor(Math.random() * dv) + 1;
+    atualizarPvNivel(idx, rolado);
+  };
+
+  const atualizarMelhoriaNivel = (
+    idx: number,
+    atributo: ChaveAtributo | null
+  ) => {
+    setNiveisConfig((prev) =>
+      prev.map((nv, i) =>
+        i === idx ? { ...nv, melhoria_atributo: atributo } : nv
+      )
+    );
+  };
 
   const toggleMagia = (magiaId: string) => {
     setMagiasSelecionadas((prev) =>
@@ -976,7 +1241,7 @@ export function NovoPersonagemScreen() {
     );
 
     const ctx = {
-      nivelPersonagem: 1,
+      nivelPersonagem: nivelTotal,
       bba: resumoCalculado.bba,
       atributosTotais: resumoCalculado.totais,
       graduacoes,
@@ -1014,6 +1279,7 @@ export function NovoPersonagemScreen() {
         return true;
       });
   }, [
+    nivelTotal,
     todosTalentosUnificados,
     talentosSelecionados,
     resumoCalculado.bba,
@@ -1072,11 +1338,11 @@ export function NovoPersonagemScreen() {
       return;
     }
 
-    if (!racaId || !classeId) {
+    if (!racaId || niveisConfig.length === 0) {
       setFeedback({
         tipo: "erro",
         texto:
-          "Selecione uma raça e uma classe cadastradas em regras_compendio.",
+          "Selecione uma raça e pelo menos um nível de classe cadastrados em regras_compendio.",
       });
       return;
     }
@@ -1084,12 +1350,15 @@ export function NovoPersonagemScreen() {
     setSalvando(true);
     setFeedback(null);
 
+    const primeiraClasseConjuradora = classesConjuradorasAtivas[0]?.classe;
     const grimoriosPayload =
-      ehConjuradorNivel1 && classeSelecionada && magiasSelecionadas.length > 0
+      ehConjuradorNivel1 &&
+      primeiraClasseConjuradora &&
+      magiasSelecionadas.length > 0
         ? [
             {
-              classe_id: classeId,
-              nome_grimorio: `Grimório de ${classeSelecionada.nome_pt}`,
+              classe_id: primeiraClasseConjuradora.id,
+              nome_grimorio: `Grimório de ${primeiraClasseConjuradora.nome_pt}`,
               magias_conhecidas: {
                 circulo_0: magiasSelecionadas.filter((id) => {
                   const m = todasMagiasUnificadas.find((x) => x.id === id);
@@ -1105,16 +1374,32 @@ export function NovoPersonagemScreen() {
         : [];
 
     const talentosEscolhidosPayload = talentosSelecionados.map((id, idx) => {
-      let origem = "nivel_1";
+      let origem = "nivel";
       if (idx === 1 && talentosPorOrigem.bonusRaca > 0) {
         origem = "raca";
-      } else if (idx >= 1 + talentosPorOrigem.bonusRaca) {
+      } else if (idx >= talentosPorOrigem.baseNivel1 + talentosPorOrigem.bonusRaca) {
         origem = "classe";
       }
       const alvoArma = talentoArmaAlvo[id];
       return alvoArma
         ? { origem, talento_id: id, alvo_arma_id: alvoArma }
         : { origem, talento_id: id };
+    });
+
+    const contagemPorClasse: Record<string, number> = {};
+    const niveisPayload = niveisConfig.map((nv, idx) => {
+      contagemPorClasse[nv.classe_id] =
+        (contagemPorClasse[nv.classe_id] ?? 0) + 1;
+      return {
+        nivel_personagem: idx + 1,
+        classe_id: nv.classe_id,
+        nivel_na_classe: contagemPorClasse[nv.classe_id],
+        pv_rolado: nv.pv_rolado,
+        melhoria_atributo: (idx + 1) % 4 === 0 ? nv.melhoria_atributo : null,
+        graduacoes_gastas: idx === 0 ? graduacoes : {},
+        talentos_escolhidos: idx === 0 ? talentosEscolhidosPayload : [],
+        habilidades_ganhas_ids: [],
+      };
     });
 
     const inventarioPayload = [
@@ -1176,18 +1461,7 @@ export function NovoPersonagemScreen() {
       tamanho,
       raca_id: racaId,
       atributos_base: atributosBase,
-      niveis: [
-        {
-          nivel_personagem: 1,
-          classe_id: classeId,
-          nivel_na_classe: 1,
-          pv_rolado: resumoCalculado.dadoVida,
-          melhoria_atributo: null,
-          graduacoes_gastas: graduacoes,
-          talentos_escolhidos: talentosEscolhidosPayload,
-          habilidades_ganhas_ids: [],
-        },
-      ],
+      niveis: niveisPayload,
       grimorios: grimoriosPayload,
       espacos_magia: [],
       inventario: inventarioPayload,
@@ -1334,12 +1608,30 @@ export function NovoPersonagemScreen() {
               </div>
             </section>
 
-            {/* 2. Raça & Classe Inicial (Nível 1) */}
+            {/* 2. Raça, Níveis & Multiclasse */}
             <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
-              <h2 className="mb-4 text-sm font-bold uppercase tracking-wider text-[#f40034]">
-                2. Raça &amp; Classe Inicial (Nível 1)
-              </h2>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                  2. Raça, Níveis &amp; Multiclasse
+                </h2>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full border border-zinc-800 bg-black px-3 py-1 font-mono text-xs text-zinc-300">
+                    Nível Total:{" "}
+                    <strong className="text-[#f40034]">{nivelTotal}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={adicionarNivel}
+                    disabled={niveisConfig.length >= 20 || classes.length === 0}
+                    className="flex h-9 items-center gap-1.5 rounded-xl bg-[#f40034] px-3 text-xs font-semibold text-white hover:bg-[#ff1f4f] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Adicionar Nível</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <label
                     htmlFor="raca"
@@ -1356,32 +1648,6 @@ export function NovoPersonagemScreen() {
                     {racas.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.nome_pt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="classe"
-                    className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
-                  >
-                    Classe Base (Nível 1)
-                  </label>
-                  <select
-                    id="classe"
-                    value={classeId}
-                    onChange={(e) => {
-                      setClasseId(e.target.value);
-                      setGraduacoes({});
-                      setTalentosSelecionados([]);
-                      setMagiasSelecionadas([]);
-                    }}
-                    className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
-                  >
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.nome_pt} (d{c.regra_json?.dado_vida ?? 8})
                       </option>
                     ))}
                   </select>
@@ -1407,6 +1673,102 @@ export function NovoPersonagemScreen() {
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* Lista cronológica de níveis (Multiclasse) */}
+              <div className="mt-4 space-y-2.5">
+                {niveisConfig.map((nv, idx) => {
+                  const numeroNivel = idx + 1;
+                  const cls = classes.find((c) => c.id === nv.classe_id);
+                  const dv = cls?.regra_json?.dado_vida ?? 8;
+                  const temMelhoria = numeroNivel % 4 === 0;
+
+                  return (
+                    <div
+                      key={idx}
+                      className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/80 bg-[#121216] p-3"
+                    >
+                      <span className="w-12 shrink-0 rounded-lg bg-black py-1.5 text-center font-mono text-xs font-bold text-[#f40034]">
+                        Nv {numeroNivel}
+                      </span>
+
+                      <select
+                        aria-label={`Classe do nível ${numeroNivel}`}
+                        value={nv.classe_id}
+                        onChange={(e) =>
+                          atualizarClasseNivel(idx, e.target.value)
+                        }
+                        className="h-10 min-w-[160px] flex-1 rounded-lg border border-zinc-800 bg-black px-3 text-xs text-white focus:border-[#f40034] focus:outline-none"
+                      >
+                        {classes.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.nome_pt} (d{c.regra_json?.dado_vida ?? 8})
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] uppercase text-zinc-400">
+                          PV
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={dv}
+                          value={nv.pv_rolado}
+                          disabled={idx === 0}
+                          onChange={(e) =>
+                            atualizarPvNivel(idx, Number(e.target.value) || 1)
+                          }
+                          className="h-10 w-14 rounded-lg border border-zinc-800 bg-black text-center font-mono text-xs text-white disabled:opacity-60"
+                        />
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => rolarPvNivel(idx)}
+                            title={`Rolar 1d${dv}`}
+                            className="flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/60 hover:text-white cursor-pointer"
+                          >
+                            <Dices className="h-4 w-4 text-[#f40034]" />
+                          </button>
+                        )}
+                      </div>
+
+                      {temMelhoria && (
+                        <select
+                          aria-label={`Melhoria de atributo nível ${numeroNivel}`}
+                          value={nv.melhoria_atributo ?? ""}
+                          onChange={(e) =>
+                            atualizarMelhoriaNivel(
+                              idx,
+                              (e.target.value as ChaveAtributo) || null
+                            )
+                          }
+                          className="h-10 rounded-lg border border-[#f40034]/40 bg-black px-2.5 text-xs text-white focus:border-[#f40034] focus:outline-none"
+                        >
+                          <option value="">+1 Atributo...</option>
+                          {ATRIBUTOS_META.map((a) => (
+                            <option key={a.chave} value={a.chave}>
+                              +1 {a.sigla}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      {idx === niveisConfig.length - 1 &&
+                        niveisConfig.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={removerUltimoNivel}
+                            aria-label="Remover último nível"
+                            className="flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-400 hover:border-[#f40034]/60 hover:text-[#f40034] cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                    </div>
+                  );
+                })}
               </div>
 
               {racaSelecionada?.regra_json?.descricao && (
@@ -1512,10 +1874,11 @@ export function NovoPersonagemScreen() {
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-bold uppercase tracking-wider text-[#f40034]">
-                    4. Perícias (Nível 1)
+                    4. Perícias (Nível {nivelTotal})
                   </h2>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    Classe: 1 pt/grad (máx. 4) • Cruzada: 2 pts/grad (máx. 2)
+                    Classe: 1 pt/grad (máx. {nivelTotal + 3}) • Cruzada: 2
+                    pts/grad (máx. {Math.floor((nivelTotal + 3) / 2)})
                   </p>
                 </div>
                 <div className="rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 px-3 py-1.5 font-mono text-xs font-bold tabular-nums text-white">
@@ -1569,7 +1932,9 @@ export function NovoPersonagemScreen() {
                   const grad = graduacoes[pericia.id] ?? 0;
                   const modAtrib = resumoCalculado.mods[pericia.atributo];
                   const total = grad + modAtrib;
-                  const teto = ehClasse ? 4 : 2;
+                  const teto = ehClasse
+                    ? nivelTotal + 3
+                    : Math.floor((nivelTotal + 3) / 2);
                   const custo = ehClasse ? 1 : 2;
 
                   return (
@@ -2248,13 +2613,16 @@ export function NovoPersonagemScreen() {
               <div className="flex items-center justify-between border-b border-zinc-800/80 pb-4">
                 <div>
                   <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-                    Prévia Nível 1
+                    Prévia Nível {nivelTotal}
                   </p>
                   <h2 className="mt-0.5 text-lg font-bold text-white">
                     {nome.trim() || "Novo Aventureiro"}
                   </h2>
                   <p className="text-xs text-zinc-400">
-                    {racaSelecionada?.nome_pt} • {classeSelecionada?.nome_pt} 1
+                    {racaSelecionada?.nome_pt} •{" "}
+                    {resumoClasses
+                      .map((rc) => `${rc.classe.nome_pt} ${rc.niveis}`)
+                      .join(" / ") || "Sem classe"}
                   </p>
                 </div>
                 <D20Logo size={44} value={20} />
@@ -2282,8 +2650,10 @@ export function NovoPersonagemScreen() {
                 </div>
                 <div className="rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 p-3 text-center">
                   <Swords className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
-                  <div className="font-mono text-lg font-bold tabular-nums text-white">
-                    {formatarMod(resumoCalculado.ataqueTotal)}
+                  <div className="font-mono text-base font-bold tabular-nums text-white">
+                    {resumoCalculado.ataquesIterativos
+                      .map((a) => formatarMod(a))
+                      .join("/")}
                   </div>
                   <div className="text-[10px] uppercase tracking-wider text-zinc-300">
                     Ataque Total
@@ -2306,16 +2676,31 @@ export function NovoPersonagemScreen() {
                   <span className="font-semibold text-white">
                     {armaSelecionada.nome}
                   </span>
-                  <span className="font-mono text-[#f40034]">
+                  <span className="font-mono font-bold text-[#f40034]">
                     {armaSelecionada.dado_dano}
                     {resumoCalculado.danoBonusTotal !== 0
                       ? formatarMod(resumoCalculado.danoBonusTotal)
                       : ""}
                   </span>
                 </div>
-                <p className="mt-0.5 font-mono text-[10px] text-zinc-500">
-                  Crítico {armaSelecionada.critico} •{" "}
-                  {armaSelecionada.tipo_dano}
+                <p className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                  Acerto:{" "}
+                  <span className="text-white">
+                    {resumoCalculado.ataquesIterativos
+                      .map((a) => formatarMod(a))
+                      .join("/")}
+                  </span>{" "}
+                  • Crítico{" "}
+                  <span
+                    className={
+                      resumoCalculado.criticoEfetivo !== armaSelecionada.critico
+                        ? "font-bold text-[#f40034]"
+                        : "text-zinc-300"
+                    }
+                  >
+                    {resumoCalculado.criticoEfetivo}
+                  </span>{" "}
+                  • {armaSelecionada.tipo_dano}
                 </p>
               </div>
 
