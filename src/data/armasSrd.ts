@@ -7,6 +7,85 @@ export interface ArmaSrd {
   dado_dano: string;
   critico: string;
   tipo_dano: string;
+  preco_po?: number;
+}
+
+/**
+ * Preço oficial em PO (Peças de Ouro) das armas do SRD 3.5.
+ */
+export const PRECO_ARMAS_SRD_PO: Record<string, number> = {
+  manopla: 2,
+  ataque_desarmado: 0,
+  adaga: 2,
+  adaga_de_soco: 2,
+  manopla_com_cravos: 5,
+  maca_leve: 5,
+  foice_curta: 6,
+  clava: 0,
+  maca_pesada: 12,
+  maca_estrela: 8,
+  lanca_curta: 1,
+  lanca_longa: 5,
+  bordao: 0,
+  lanca: 2,
+  besta_pesada: 50,
+  besta_leve: 35,
+  dardo: 0.5,
+  azagaia: 1,
+  funda: 0,
+  machadinha_arremesso: 8,
+  martelo_leve: 1,
+  machadinha: 6,
+  kukri: 8,
+  picareta_leve: 4,
+  porrete: 1,
+  espada_curta: 10,
+  machado_de_batalha: 10,
+  mangual_leve: 8,
+  espada_longa: 15,
+  picareta_pesada: 8,
+  sabre: 20,
+  cimitarra: 15,
+  tridente: 15,
+  martelo_de_guerra: 12,
+  alfange: 75,
+  glaive: 8,
+  machado_grande: 20,
+  clava_grande: 5,
+  mangual_pesado: 15,
+  espada_larga: 50,
+  guisarme: 9,
+  alabarda: 10,
+  lanca_de_justa: 10,
+  ranseur: 10,
+  foice_longa: 18,
+  arco_longo: 75,
+  arco_longo_composto: 100,
+  arco_curto: 30,
+  arco_curto_composto: 75,
+  kama: 2,
+  nunchaku: 2,
+  sai: 1,
+  siangham: 3,
+  espada_bastarda: 35,
+  machado_de_guerra_anao: 30,
+  chicote: 1,
+  machado_duplo_orc: 60,
+  corrente_com_cravos: 25,
+  mangual_atroz: 90,
+  martelo_gnomo_com_gancho: 20,
+  espada_de_duas_laminas: 100,
+  urgrosh_anao: 50,
+  boleadeira: 5,
+  besta_de_mao: 100,
+  besta_de_repeticao_pesada: 400,
+  besta_de_repeticao_leve: 250,
+  rede: 20,
+  shuriken: 1,
+};
+
+export function obterPrecoArmaPo(armaId: string): number {
+  return PRECO_ARMAS_SRD_PO[armaId] ?? 0;
 }
 
 /**

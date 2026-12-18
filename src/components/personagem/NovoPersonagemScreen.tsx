@@ -9,6 +9,7 @@ import {
   Award,
   BookOpen,
   CheckCircle2,
+  Coins,
   Dices,
   Heart,
   Lock,
@@ -19,6 +20,7 @@ import {
   Shield,
   Sparkles,
   Swords,
+  Trash2,
 } from "lucide-react";
 import { D20Logo } from "@/components/comum/D20Logo";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
@@ -31,7 +33,8 @@ import {
   calcularTalentosBonusClasseNivel1,
   validarPreRequisitosTalento,
 } from "@/data/talentosSrd";
-import { ARMAS_SRD_35 } from "@/data/armasSrd";
+import { ARMAS_SRD_35, obterPrecoArmaPo } from "@/data/armasSrd";
+import { ITENS_MUNDANOS_SRD_35 } from "@/data/itensMundanosSrd";
 import {
   avaliarCondicao,
   avaliarFormula,
@@ -143,6 +146,16 @@ export function NovoPersonagemScreen() {
   >({});
   const [armaSelecionadaId, setArmaSelecionadaId] =
     useState<string>("espada_longa");
+  const [armasInventario, setArmasInventario] = useState<
+    Array<{ armaId: string; quantidade: number }>
+  >([{ armaId: "espada_longa", quantidade: 1 }]);
+  const [armaParaAdicionar, setArmaParaAdicionar] =
+    useState<string>("espada_longa");
+  const [itensMundanosInventario, setItensMundanosInventario] = useState<
+    Array<{ itemId: string; quantidade: number }>
+  >([]);
+  const [itemMundanoParaAdicionar, setItemMundanoParaAdicionar] =
+    useState<string>(ITENS_MUNDANOS_SRD_35[0].id);
   const [armaduraSelecionadaId, setArmaduraSelecionadaId] =
     useState<string>("");
   const [escudoSelecionadoId, setEscudoSelecionadoId] = useState<string>("");
@@ -452,6 +465,12 @@ export function NovoPersonagemScreen() {
             : 0;
 
       const reduzDeslocamento = Boolean(json?.reduz_deslocamento);
+      const precoPo =
+        typeof json?.preco_po === "number"
+          ? json.preco_po
+          : typeof json?.preco === "number"
+            ? json.preco
+            : 0;
 
       return {
         id: item.id,
@@ -462,6 +481,7 @@ export function NovoPersonagemScreen() {
         destrezaMax,
         penalidadeArmadura,
         falhaArcana,
+        precoPo,
       };
     };
 
@@ -487,6 +507,84 @@ export function NovoPersonagemScreen() {
     () => escudosApi.find((e) => e.id === escudoSelecionadoId) ?? null,
     [escudosApi, escudoSelecionadoId]
   );
+
+  // Valor total exato de todos os equipamentos no inventário (em PO)
+  const valorTotalEquipamentosPo = useMemo(() => {
+    let total = 0;
+    for (const w of armasInventario) {
+      total += obterPrecoArmaPo(w.armaId) * w.quantidade;
+    }
+    if (armaduraSelecionada) total += armaduraSelecionada.precoPo;
+    if (escudoSelecionado) total += escudoSelecionado.precoPo;
+    for (const entry of itensMundanosInventario) {
+      const item = ITENS_MUNDANOS_SRD_35.find((i) => i.id === entry.itemId);
+      if (item) total += item.preco_po * entry.quantidade;
+    }
+    return Math.round(total * 100) / 100;
+  }, [
+    armasInventario,
+    armaduraSelecionada,
+    escudoSelecionado,
+    itensMundanosInventario,
+  ]);
+
+  const adicionarArmaInventario = () => {
+    if (!armaParaAdicionar) return;
+    setArmasInventario((prev) => {
+      const existente = prev.find((w) => w.armaId === armaParaAdicionar);
+      if (existente) {
+        return prev.map((w) =>
+          w.armaId === armaParaAdicionar
+            ? { ...w, quantidade: w.quantidade + 1 }
+            : w
+        );
+      }
+      return [...prev, { armaId: armaParaAdicionar, quantidade: 1 }];
+    });
+    setArmaSelecionadaId(armaParaAdicionar);
+  };
+
+  const alterarQtdArma = (armaId: string, delta: number) => {
+    setArmasInventario((prev) => {
+      const atualizado = prev
+        .map((w) =>
+          w.armaId === armaId ? { ...w, quantidade: w.quantidade + delta } : w
+        )
+        .filter((w) => w.quantidade > 0);
+      if (
+        armaId === armaSelecionadaId &&
+        !atualizado.some((w) => w.armaId === armaId)
+      ) {
+        setArmaSelecionadaId(atualizado[0]?.armaId ?? "ataque_desarmado");
+      }
+      return atualizado;
+    });
+  };
+
+  const adicionarItemMundano = () => {
+    if (!itemMundanoParaAdicionar) return;
+    setItensMundanosInventario((prev) => {
+      const existente = prev.find((i) => i.itemId === itemMundanoParaAdicionar);
+      if (existente) {
+        return prev.map((i) =>
+          i.itemId === itemMundanoParaAdicionar
+            ? { ...i, quantidade: i.quantidade + 1 }
+            : i
+        );
+      }
+      return [...prev, { itemId: itemMundanoParaAdicionar, quantidade: 1 }];
+    });
+  };
+
+  const alterarQtdItemMundano = (itemId: string, delta: number) => {
+    setItensMundanosInventario((prev) =>
+      prev
+        .map((i) =>
+          i.itemId === itemId ? { ...i, quantidade: i.quantidade + delta } : i
+        )
+        .filter((i) => i.quantidade > 0)
+    );
+  };
 
   // Detecta se a classe é conjuradora arcana (Mago, Feiticeiro, Bardo, etc.)
   const ehConjuradorArcano = useMemo(() => {
@@ -1020,18 +1118,18 @@ export function NovoPersonagemScreen() {
     });
 
     const inventarioPayload = [
-      ...(armaSelecionada
-        ? [
-            {
-              instancia_id: `arma-${armaSelecionada.id}`,
-              item_id: armaSelecionada.id,
-              nome: armaSelecionada.nome,
-              quantidade: 1,
-              equipado: true,
-              slot_corpo: "mao_principal",
-            },
-          ]
-        : []),
+      ...armasInventario.map((w) => {
+        const armaObj = ARMAS_SRD_35.find((a) => a.id === w.armaId);
+        return {
+          instancia_id: `arma-${w.armaId}`,
+          item_id: w.armaId,
+          nome: armaObj?.nome ?? w.armaId,
+          quantidade: w.quantidade,
+          equipado: w.armaId === armaSelecionadaId,
+          slot_corpo:
+            w.armaId === armaSelecionadaId ? "mao_principal" : "mochila",
+        };
+      }),
       ...(armaduraSelecionada
         ? [
             {
@@ -1056,6 +1154,17 @@ export function NovoPersonagemScreen() {
             },
           ]
         : []),
+      ...itensMundanosInventario.map((entry) => {
+        const itemObj = ITENS_MUNDANOS_SRD_35.find((i) => i.id === entry.itemId);
+        return {
+          instancia_id: `item-${entry.itemId}`,
+          item_id: entry.itemId,
+          nome: itemObj?.nome ?? entry.itemId,
+          quantidade: entry.quantidade,
+          equipado: false,
+          slot_corpo: "mochila",
+        };
+      }),
     ];
 
     const payload = {
@@ -1523,58 +1632,179 @@ export function NovoPersonagemScreen() {
               </div>
             </section>
 
-            {/* Arma Inicial (SRD 3.5) */}
+            {/* Equipamento & Inventário (Baú) */}
             <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#f40034]">
-                    <Swords className="h-4 w-4" />
-                    <span>Equipamento — Arma Principal (SRD 3.5)</span>
+                    {/* Ícone de Baú */}
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 10h18v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9Z" />
+                      <path d="M3 10V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v3" />
+                      <path d="M10 10v3a2 2 0 0 0 4 0v-3" />
+                    </svg>
+                    <span>Equipamento &amp; Inventário</span>
                   </h2>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    Usada para calcular o Ataque Total e pré-sugerida em
-                    talentos como Foco em Arma.
+                    Adicione quantas armas desejar, escolha armadura/escudo e
+                    monte seus kits e itens mundanos.
                   </p>
                 </div>
-                <span className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1 font-mono text-xs text-zinc-300">
-                  {armaSelecionada.dado_dano} • {armaSelecionada.critico}
-                </span>
+
+                {/* Valor total exato dos equipamentos no canto */}
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 px-3 py-1.5 font-mono text-xs font-bold tabular-nums text-white">
+                  <Coins className="h-4 w-4 text-[#f40034]" />
+                  <span>
+                    {valorTotalEquipamentosPo.toLocaleString("pt-BR", {
+                      minimumFractionDigits: 0,
+                      maximumFractionDigits: 2,
+                    })}{" "}
+                    PO
+                  </span>
+                </div>
               </div>
 
-              <select
-                id="arma-principal"
-                value={armaSelecionadaId}
-                onChange={(e) => setArmaSelecionadaId(e.target.value)}
-                className="h-12 w-full rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
-              >
-                <optgroup label="Armas Simples">
-                  {ARMAS_SRD_35.filter((a) => a.categoria === "simples").map(
-                    (a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.nome} ({a.dado_dano}, {a.critico})
-                      </option>
-                    )
-                  )}
-                </optgroup>
-                <optgroup label="Armas Marciais">
-                  {ARMAS_SRD_35.filter((a) => a.categoria === "marcial").map(
-                    (a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.nome} ({a.dado_dano}, {a.critico})
-                      </option>
-                    )
-                  )}
-                </optgroup>
-                <optgroup label="Armas Exóticas">
-                  {ARMAS_SRD_35.filter((a) => a.categoria === "exotica").map(
-                    (a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.nome} ({a.dado_dano}, {a.critico})
-                      </option>
-                    )
-                  )}
-                </optgroup>
-              </select>
+              {/* Múltiplas Armas (SRD 3.5) */}
+              <div className="space-y-3">
+                <label
+                  htmlFor="arma-adicionar"
+                  className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                >
+                  Armas (SRD 3.5)
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <select
+                    id="arma-adicionar"
+                    value={armaParaAdicionar}
+                    onChange={(e) => setArmaParaAdicionar(e.target.value)}
+                    className="h-12 flex-1 rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    <optgroup label="Armas Simples">
+                      {ARMAS_SRD_35.filter((a) => a.categoria === "simples").map(
+                        (a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.nome} ({a.dado_dano}, {a.critico}) —{" "}
+                            {obterPrecoArmaPo(a.id)} PO
+                          </option>
+                        )
+                      )}
+                    </optgroup>
+                    <optgroup label="Armas Marciais">
+                      {ARMAS_SRD_35.filter((a) => a.categoria === "marcial").map(
+                        (a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.nome} ({a.dado_dano}, {a.critico}) —{" "}
+                            {obterPrecoArmaPo(a.id)} PO
+                          </option>
+                        )
+                      )}
+                    </optgroup>
+                    <optgroup label="Armas Exóticas">
+                      {ARMAS_SRD_35.filter((a) => a.categoria === "exotica").map(
+                        (a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.nome} ({a.dado_dano}, {a.critico}) —{" "}
+                            {obterPrecoArmaPo(a.id)} PO
+                          </option>
+                        )
+                      )}
+                    </optgroup>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={adicionarArmaInventario}
+                    className="flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#f40034] px-4 text-xs font-semibold text-white hover:bg-[#ff1f4f] cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Adicionar Arma</span>
+                  </button>
+                </div>
+
+                {armasInventario.length > 0 && (
+                  <div className="space-y-2">
+                    {armasInventario.map((entry) => {
+                      const arma = ARMAS_SRD_35.find(
+                        (a) => a.id === entry.armaId
+                      );
+                      if (!arma) return null;
+                      const equipada = entry.armaId === armaSelecionadaId;
+                      const precoTotal =
+                        obterPrecoArmaPo(entry.armaId) * entry.quantidade;
+
+                      return (
+                        <div
+                          key={entry.armaId}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 ${
+                            equipada
+                              ? "border-[#f40034]/60 bg-[#f40034]/10"
+                              : "border-zinc-800/80 bg-[#121216]"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-xs font-semibold text-white">
+                                {arma.nome}
+                              </span>
+                              <span className="font-mono text-[10px] text-zinc-400">
+                                {arma.dado_dano} ({arma.critico})
+                              </span>
+                            </div>
+                            <p className="font-mono text-[10px] text-zinc-500">
+                              {precoTotal} PO
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setArmaSelecionadaId(entry.armaId)}
+                              className={`h-8 rounded-lg px-2.5 text-[11px] font-semibold cursor-pointer ${
+                                equipada
+                                  ? "bg-[#f40034] text-white"
+                                  : "border border-zinc-800 bg-black text-zinc-400 hover:text-white"
+                              }`}
+                            >
+                              {equipada ? "Equipada" : "Equipar"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => alterarQtdArma(entry.armaId, -1)}
+                              aria-label={`Remover uma ${arma.nome}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 cursor-pointer"
+                            >
+                              {entry.quantidade === 1 ? (
+                                <Trash2 className="h-3.5 w-3.5 text-[#f40034]" />
+                              ) : (
+                                <Minus className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <span className="w-5 text-center font-mono text-xs font-bold tabular-nums text-white">
+                              {entry.quantidade}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => alterarQtdArma(entry.armaId, 1)}
+                              aria-label={`Adicionar mais uma ${arma.nome}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {/* Armadura e Escudo (API) */}
               <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1598,7 +1828,7 @@ export function NovoPersonagemScreen() {
                         {a.falhaArcana > 0
                           ? `, Falha ${a.falhaArcana}%`
                           : ""}
-                        )
+                        {a.precoPo > 0 ? ` — ${a.precoPo} PO` : ""})
                       </option>
                     ))}
                   </select>
@@ -1624,11 +1854,126 @@ export function NovoPersonagemScreen() {
                         {e.falhaArcana > 0
                           ? `, Falha ${e.falhaArcana}%`
                           : ""}
-                        )
+                        {e.precoPo > 0 ? ` — ${e.precoPo} PO` : ""})
                       </option>
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* Itens Mundanos e Kits (SRD 3.5) */}
+              <div className="mt-5 space-y-3 border-t border-zinc-800/80 pt-4">
+                <label
+                  htmlFor="item-mundano-adicionar"
+                  className="block text-xs font-medium uppercase tracking-wider text-zinc-400"
+                >
+                  Itens Mundanos &amp; Kits (SRD 3.5)
+                </label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <select
+                    id="item-mundano-adicionar"
+                    value={itemMundanoParaAdicionar}
+                    onChange={(e) => setItemMundanoParaAdicionar(e.target.value)}
+                    className="h-12 flex-1 rounded-xl border border-zinc-800 bg-[#121216] px-4 text-sm text-white focus:border-[#f40034] focus:outline-none focus:ring-2 focus:ring-[#f40034]/40"
+                  >
+                    <optgroup label="Kits Prontos">
+                      {ITENS_MUNDANOS_SRD_35.filter(
+                        (i) => i.categoria === "kit"
+                      ).map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.nome} — {i.preco_po} PO
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Equipamento de Aventura">
+                      {ITENS_MUNDANOS_SRD_35.filter(
+                        (i) =>
+                          i.categoria === "aventura" ||
+                          i.categoria === "ferramenta"
+                      ).map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.nome} — {i.preco_po} PO
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Alquimia & Consumíveis">
+                      {ITENS_MUNDANOS_SRD_35.filter(
+                        (i) => i.categoria === "alquimia"
+                      ).map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.nome} — {i.preco_po} PO
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={adicionarItemMundano}
+                    className="flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-[#121216] px-4 text-xs font-semibold text-white hover:border-[#f40034]/60 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4 text-[#f40034]" />
+                    <span>Adicionar Item</span>
+                  </button>
+                </div>
+
+                {itensMundanosInventario.length > 0 && (
+                  <div className="space-y-2">
+                    {itensMundanosInventario.map((entry) => {
+                      const item = ITENS_MUNDANOS_SRD_35.find(
+                        (i) => i.id === entry.itemId
+                      );
+                      if (!item) return null;
+                      const subtotal =
+                        Math.round(item.preco_po * entry.quantidade * 100) /
+                        100;
+
+                      return (
+                        <div
+                          key={entry.itemId}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-[#121216] px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-white">
+                              {item.nome}
+                            </p>
+                            <p className="font-mono text-[10px] text-zinc-500">
+                              {subtotal} PO
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                alterarQtdItemMundano(entry.itemId, -1)
+                              }
+                              aria-label={`Remover ${item.nome}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 cursor-pointer"
+                            >
+                              {entry.quantidade === 1 ? (
+                                <Trash2 className="h-3.5 w-3.5 text-[#f40034]" />
+                              ) : (
+                                <Minus className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <span className="w-5 text-center font-mono text-xs font-bold tabular-nums text-white">
+                              {entry.quantidade}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                alterarQtdItemMundano(entry.itemId, 1)
+                              }
+                              aria-label={`Adicionar ${item.nome}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-300 hover:border-[#f40034]/50 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
 

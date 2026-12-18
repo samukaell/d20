@@ -32,6 +32,8 @@ export interface RegraSrdBasica {
     falha_arcana?: number;
     chance_falha_arcana?: number;
     reduz_deslocamento?: boolean;
+    preco_po?: number;
+    preco?: number;
     // Raça
     tamanho?:
       | "miudo"
