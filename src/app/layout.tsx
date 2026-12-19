@@ -12,6 +12,7 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+
 export const metadata: Metadata = {
   title: "d20",
   description:
@@ -30,8 +31,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="pt-BR"
       className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
+      suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col bg-black text-white selection:bg-[#f40034] selection:text-white">
+      <body
+        className="min-h-full flex flex-col bg-black text-white selection:bg-[#f40034] selection:text-white"
+        suppressHydrationWarning
+      >
         {children}
       </body>
     </html>

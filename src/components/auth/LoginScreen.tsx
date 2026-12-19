@@ -16,7 +16,7 @@ import {
   AlertCircle,
   LogOut,
 } from "lucide-react";
-import { D20Logo } from "@/components/comum/D20Logo";
+import { D20Icosaedro3D } from "@/components/comum/D20Icosaedro3D";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 interface LoginScreenProps {
@@ -55,9 +55,13 @@ export function LoginScreen({ modoInicial = "entrar" }: LoginScreenProps) {
   } | null>(null);
 
   const [valorD20, setValorD20] = useState<number>(20);
-  const [girando, setGirando] = useState(false);
-  const intervaloRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [spinTrigger, setSpinTrigger] = useState(0);
+  const [spinTurns, setSpinTurns] = useState(1);
+  const [spinDuration, setSpinDuration] = useState(850);
+  const girandoRef = useRef(false);
+  const meioGiroTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoIntervaloRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -83,28 +87,57 @@ export function LoginScreen({ modoInicial = "entrar" }: LoginScreenProps) {
     };
   }, [router]);
 
-  useEffect(() => {
-    return () => {
-      if (intervaloRef.current) clearInterval(intervaloRef.current);
+  const iniciarCicloAutomatico = React.useCallback(() => {
+    if (autoIntervaloRef.current) clearInterval(autoIntervaloRef.current);
+
+    autoIntervaloRef.current = setInterval(() => {
+      if (girandoRef.current) return;
+
+      girandoRef.current = true;
+      setSpinTurns(1);
+      setSpinDuration(850);
+      setSpinTrigger((prev) => prev + 1);
+
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
+      timeoutRef.current = setTimeout(() => {
+        girandoRef.current = false;
+      }, 850);
+    }, 2000);
   }, []);
 
-  const rolarD20 = () => {
-    if (girando) return;
+  useEffect(() => {
+    iniciarCicloAutomatico();
 
-    setGirando(true);
+    return () => {
+      if (autoIntervaloRef.current) clearInterval(autoIntervaloRef.current);
+      if (meioGiroTimeoutRef.current) clearTimeout(meioGiroTimeoutRef.current);
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, [iniciarCicloAutomatico]);
+
+  const rolarD20 = () => {
+    if (meioGiroTimeoutRef.current) clearTimeout(meioGiroTimeoutRef.current);
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+
+    // Reinicia o ciclo automático de 2s a partir do clique
+    iniciarCicloAutomatico();
+
+    girandoRef.current = true;
+    const duracao = 900;
     const resultadoFinal = Math.floor(Math.random() * 20) + 1;
 
-    intervaloRef.current = setInterval(() => {
-      setValorD20(Math.floor(Math.random() * 20) + 1);
-    }, 75);
+    setSpinTurns(2);
+    setSpinDuration(duracao);
+    setSpinTrigger((prev) => prev + 1);
+
+    // Atualiza o número na metade do giro enquanto a face frontal está virada
+    meioGiroTimeoutRef.current = setTimeout(() => {
+      setValorD20(resultadoFinal);
+    }, duracao / 2);
 
     timeoutRef.current = setTimeout(() => {
-      if (intervaloRef.current) clearInterval(intervaloRef.current);
-      setValorD20(resultadoFinal);
-      setGirando(false);
-    }, 650);
+      girandoRef.current = false;
+    }, duracao);
   };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -224,61 +257,87 @@ export function LoginScreen({ modoInicial = "entrar" }: LoginScreenProps) {
   };
 
   return (
-    <main className="safe-area-inset relative min-h-screen w-full overflow-hidden bg-black text-white">
-      {/* Brilhos sutis de atmosfera em #f40034 */}
+    <main className="safe-area-inset relative min-h-screen w-full overflow-hidden bg-[#292c37] text-white">
+      {/* Fundo dividido com transição brusca entre #b11623 (dado) e #292c37 (login) */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 overflow-hidden"
       >
-        <div className="absolute -top-32 left-1/2 h-72 w-72 -translate-x-1/2 rounded-full bg-[#f40034]/18 blur-[110px] sm:h-96 sm:w-96 lg:left-1/4 lg:top-1/2 lg:h-[460px] lg:w-[460px] lg:-translate-y-1/2" />
-        <div className="hidden lg:block absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-[#f40034]/10 blur-[120px]" />
+        {/* Mobile & Tablet: topo sólido #b11623 com & gigante em #292c37 invadindo */}
+        <div className="relative h-48 w-full bg-[#b11623] sm:h-56 lg:hidden">
+          <span
+            className="absolute -bottom-16 right-4 select-none italic font-black leading-none text-[#292c37] sm:-bottom-20 sm:right-8 sm:text-[270px] text-[220px]"
+            style={{
+              fontFamily: "Georgia, 'Times New Roman', serif",
+            }}
+          >
+            &amp;
+          </span>
+        </div>
+
+        {/* Desktop: esquerda sólida #b11623, direita sólida #292c37, com & invadindo a esquerda */}
+        <div className="hidden lg:flex lg:h-full lg:w-full">
+          <div className="relative h-full w-[52%] bg-[#b11623] overflow-hidden">
+            <span
+              className="absolute -right-20 top-1/2 -translate-y-1/2 select-none italic font-black leading-none text-[#292c37] text-[640px] xl:-right-24 xl:text-[760px]"
+              style={{
+                fontFamily: "Georgia, 'Times New Roman', serif",
+              }}
+            >
+              &amp;
+            </span>
+          </div>
+          <div className="h-full w-[48%] bg-[#292c37]" />
+        </div>
       </div>
 
       {/* Container principal com 3 dimensionamentos:
           - Smartphone (<640px): coluna única full-width
           - Tablet (640px-1023px): card centralizado com respiro
           - Desktop (>=1024px): split-screen 12 colunas */}
-      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-7xl flex-col justify-center px-5 py-8 sm:px-8 sm:py-12 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-12">
+      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-7xl flex-col justify-center px-6 py-10 sm:px-10 sm:py-14 lg:grid lg:grid-cols-12 lg:items-center lg:gap-20 xl:gap-28 lg:px-16">
         {/* PAINEL ESQUERDO (Desktop) — Apenas o d20 interativo */}
-        <section className="hidden lg:col-span-7 lg:flex lg:items-center lg:justify-center">
+        <section className="hidden lg:col-span-6 lg:flex lg:items-center lg:justify-center lg:pr-8">
           <button
             type="button"
             onClick={rolarD20}
             aria-label="Rolar d20"
-            className="group relative flex items-center justify-center rounded-full p-8 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f40034] cursor-pointer"
+            className="group relative flex items-center justify-center rounded-full p-8 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer"
           >
-            <D20Logo
+            <D20Icosaedro3D
               size={280}
               value={valorD20}
-              className={`transition-transform duration-200 group-hover:scale-105 group-active:scale-95 ${
-                girando ? "animate-d20-spin" : ""
-              }`}
+              spinTrigger={spinTrigger}
+              turns={spinTurns}
+              durationMs={spinDuration}
+              className="drop-shadow-[0_18px_35px_rgba(0,0,0,0.45)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95"
             />
           </button>
         </section>
 
         {/* PAINEL DE LOGIN — Smartphone (full), Tablet (card central), Desktop (coluna direita) */}
-        <section className="mx-auto w-full max-w-md sm:max-w-lg lg:col-span-5 lg:max-w-none">
+        <section className="mx-auto w-full max-w-md sm:max-w-lg lg:col-span-6 lg:max-w-md lg:justify-self-end lg:pl-6">
           {/* Apenas o d20 interativo no Smartphone & Tablet */}
-          <div className="mb-6 flex items-center justify-center lg:hidden">
+          <div className="mb-8 flex items-center justify-center lg:hidden">
             <button
               type="button"
               onClick={rolarD20}
               aria-label="Rolar d20"
-              className="group relative flex items-center justify-center rounded-full p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f40034] cursor-pointer"
+              className="group relative flex items-center justify-center rounded-full p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer"
             >
-              <D20Logo
+              <D20Icosaedro3D
                 size={96}
                 value={valorD20}
-                className={`sm:h-28 sm:w-28 transition-transform duration-200 group-hover:scale-105 group-active:scale-95 ${
-                  girando ? "animate-d20-spin" : ""
-                }`}
+                spinTrigger={spinTrigger}
+                turns={spinTurns}
+                durationMs={spinDuration}
+                className="sm:h-28 sm:w-28 drop-shadow-[0_12px_24px_rgba(0,0,0,0.45)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95"
               />
             </button>
           </div>
 
           {/* Card de Autenticação */}
-          <div className="rounded-2xl border border-[#202026] bg-[#09090b]/95 p-6 shadow-[0_0_50px_-20px_rgba(244,0,52,0.35)] backdrop-blur-md sm:p-8">
+          <div className="rounded-2xl border border-white/10 bg-[#232630] p-7 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.65)] sm:p-10">
             {usuarioLogado ? (
               <div className="space-y-5 text-center">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[#f40034]/40 bg-[#f40034]/15">

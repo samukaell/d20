@@ -710,6 +710,7 @@ export function FichaPersonagemScreen() {
           }
           if (
             (norm.includes("especializacao em arma") ||
+              norm.includes("especializacao com arma") ||
               norm.includes("weapon specialization")) &&
             tc.alvo_arma_id === arma.id
           ) {
@@ -794,7 +795,7 @@ export function FichaPersonagemScreen() {
 
         const danoFor =
           arma.tipo === "corpo_a_corpo"
-            ? arma.empunhadura === "duas_maos"
+            ? arma.empunhadura === "duas_maos" && mods.forca > 0
               ? Math.floor(mods.forca * 1.5)
               : mods.forca
             : 0;

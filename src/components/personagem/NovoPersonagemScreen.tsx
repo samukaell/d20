@@ -819,7 +819,7 @@ export function NovoPersonagemScreen() {
         normNome.includes("foco em arma") ||
         normNome.includes("weapon focus")
       ) {
-        const armaDoTalento = talentoArmaAlvo[talento.id];
+        const armaDoTalento = talentoArmaAlvo[talento.id] || armaSelecionadaId;
         if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
           bonusAtaque += 1;
           continue;
@@ -828,9 +828,10 @@ export function NovoPersonagemScreen() {
 
       if (
         normNome.includes("especializacao em arma") ||
+        normNome.includes("especializacao com arma") ||
         normNome.includes("weapon specialization")
       ) {
-        const armaDoTalento = talentoArmaAlvo[talento.id];
+        const armaDoTalento = talentoArmaAlvo[talento.id] || armaSelecionadaId;
         if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
           bonusDano += 2;
           continue;
@@ -841,7 +842,7 @@ export function NovoPersonagemScreen() {
         normNome.includes("sucesso decisivo aprimorado") ||
         normNome.includes("improved critical")
       ) {
-        const armaDoTalento = talentoArmaAlvo[talento.id];
+        const armaDoTalento = talentoArmaAlvo[talento.id] || armaSelecionadaId;
         if (armaDoTalento && armaDoTalento === armaSelecionada.id) {
           dobrarCritico = true;
           continue;
@@ -942,7 +943,7 @@ export function NovoPersonagemScreen() {
     const ataqueTotal = bba + modAtributoAtaque + modTamanho + bonusAtaque;
     const modDanoFor =
       armaSelecionada.tipo === "corpo_a_corpo"
-        ? armaSelecionada.empunhadura === "duas_maos"
+        ? armaSelecionada.empunhadura === "duas_maos" && modFor > 0
           ? Math.floor(modFor * 1.5)
           : modFor
         : 0;
@@ -1205,6 +1206,7 @@ export function NovoPersonagemScreen() {
       norm.includes("foco em arma") ||
       norm.includes("weapon focus") ||
       norm.includes("especializacao em arma") ||
+      norm.includes("especializacao com arma") ||
       norm.includes("weapon specialization") ||
       norm.includes("sucesso decisivo aprimorado") ||
       norm.includes("improved critical")
@@ -1380,7 +1382,12 @@ export function NovoPersonagemScreen() {
       } else if (idx >= talentosPorOrigem.baseNivel1 + talentosPorOrigem.bonusRaca) {
         origem = "classe";
       }
-      const alvoArma = talentoArmaAlvo[id];
+      const regTalento = todosTalentosUnificados.find((t) => t.id === id);
+      const alvoArma =
+        talentoArmaAlvo[id] ||
+        (regTalento && exigeEscolhaDeArma(regTalento)
+          ? armaSelecionadaId
+          : undefined);
       return alvoArma
         ? { origem, talento_id: id, alvo_arma_id: alvoArma }
         : { origem, talento_id: id };

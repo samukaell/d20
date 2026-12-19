@@ -59,3 +59,20 @@ body {
 .animate-d20-spin {
   animation: d20-spin 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+@keyframes d20-spin-vertical {
+  0% {
+    transform: perspective(900px) rotateY(0deg) scale(1);
+  }
+  50% {
+    transform: perspective(900px) rotateY(180deg) scale(1.06);
+  }
+  100% {
+    transform: perspective(900px) rotateY(360deg) scale(1);
+  }
+}
+
+.animate-d20-spin-vertical {
+  animation: d20-spin-vertical 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-style: preserve-3d;
+}
