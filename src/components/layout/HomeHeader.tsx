@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { LogOut, WifiOff } from "lucide-react";
+import Link from "next/link";
+import { BookOpen, LogOut, WifiOff } from "lucide-react";
 import { D20Logo } from "@/components/comum/D20Logo";
 
 interface HomeHeaderProps {
@@ -35,17 +36,27 @@ export function HomeHeader({
           </div>
         </div>
 
-        {/* Direita: Botão sair */}
-        <button
-          type="button"
-          onClick={onSair}
-          aria-label="Sair"
-          title="Sair"
-          className="flex h-10 items-center gap-2 rounded-xl border border-zinc-800 bg-[#09090b] px-3 text-xs font-medium text-zinc-300 transition-colors hover:border-[#f40034]/50 hover:text-white cursor-pointer"
-        >
-          <LogOut className="h-4 w-4 text-[#f40034]" />
-          <span className="hidden sm:inline">Sair</span>
-        </button>
+        {/* Direita: Regras + Botão sair */}
+        <div className="flex items-center gap-2">
+          <Link
+            href="/d20/regras"
+            className="flex h-10 items-center gap-2 rounded-xl border border-zinc-800 bg-[#09090b] px-3 text-xs font-medium text-zinc-300 transition-colors hover:border-[#f40034]/50 hover:text-white"
+          >
+            <BookOpen className="h-4 w-4 text-[#f40034]" />
+            <span className="hidden sm:inline">Regras</span>
+          </Link>
+
+          <button
+            type="button"
+            onClick={onSair}
+            aria-label="Sair"
+            title="Sair"
+            className="flex h-10 items-center gap-2 rounded-xl border border-zinc-800 bg-[#09090b] px-3 text-xs font-medium text-zinc-300 transition-colors hover:border-[#f40034]/50 hover:text-white cursor-pointer"
+          >
+            <LogOut className="h-4 w-4 text-[#f40034]" />
+            <span className="hidden sm:inline">Sair</span>
+          </button>
+        </div>
       </div>
     </header>
   );

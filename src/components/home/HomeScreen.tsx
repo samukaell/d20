@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Plus,
   Shield,
+  Trash2,
   User,
   X,
   FolderPlus,
@@ -43,6 +44,10 @@ export function HomeScreen() {
   const [pastasAbertas, setPastasAbertas] = useState<Record<string, boolean>>(
     {}
   );
+  const [personagemParaExcluir, setPersonagemParaExcluir] =
+    useState<PersonagemResumo | null>(null);
+  const [excluindo, setExcluindo] = useState(false);
+  const [erroAcao, setErroAcao] = useState<string | null>(null);
 
   // Modal de criação rápida de personagem (acionado pelo botão + flutuante)
   const [modalPersonagemAberto, setModalPersonagemAberto] = useState(false);
@@ -136,6 +141,36 @@ export function HomeScreen() {
       await supabase.auth.signOut();
     }
     router.replace("/d20/login");
+  };
+
+  const handleConfirmarExclusao = async () => {
+    if (!personagemParaExcluir) return;
+    setExcluindo(true);
+    setErroAcao(null);
+
+    if (
+      !modoOffline &&
+      isSupabaseConfigured &&
+      !personagemParaExcluir.id.startsWith("temp-")
+    ) {
+      const agora = Date.now();
+      const { error } = await supabase
+        .from("personagens")
+        .update({ deletado_em: agora, atualizado_em: agora })
+        .eq("id", personagemParaExcluir.id);
+
+      if (error) {
+        setExcluindo(false);
+        setErroAcao(`Não foi possível apagar o personagem: ${error.message}`);
+        return;
+      }
+    }
+
+    setPersonagens((prev) =>
+      prev.filter((p) => p.id !== personagemParaExcluir.id)
+    );
+    setExcluindo(false);
+    setPersonagemParaExcluir(null);
   };
 
   const handleCriarPersonagem = (e: React.FormEvent<HTMLFormElement>) => {
@@ -273,6 +308,13 @@ export function HomeScreen() {
                             <PersonagemCard
                               key={personagem.id}
                               personagem={personagem}
+                              onAbrir={() =>
+                                router.push(`/d20/personagem?id=${personagem.id}`)
+                              }
+                              onSolicitarExclusao={() => {
+                                setErroAcao(null);
+                                setPersonagemParaExcluir(personagem);
+                              }}
                             />
                           ))}
                         </div>
@@ -326,6 +368,13 @@ export function HomeScreen() {
                         <PersonagemCard
                           key={personagem.id}
                           personagem={personagem}
+                          onAbrir={() =>
+                            router.push(`/d20/personagem?id=${personagem.id}`)
+                          }
+                          onSolicitarExclusao={() => {
+                            setErroAcao(null);
+                            setPersonagemParaExcluir(personagem);
+                          }}
                         />
                       ))}
                     </div>
@@ -340,16 +389,75 @@ export function HomeScreen() {
       {/* Botão Flutuante (+) para criar novo personagem */}
       <button
         type="button"
-        onClick={() => {
-          setAvisoModal(null);
-          setModalPersonagemAberto(true);
-        }}
+        onClick={() => router.push("/d20/personagem/novo")}
         aria-label="Criar novo personagem"
         title="Criar novo personagem"
         className="fixed bottom-6 right-6 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-[#f40034] text-white shadow-[0_0_28px_-4px_rgba(244,0,52,0.85)] transition-all hover:scale-105 hover:bg-[#ff1f4f] active:scale-95 cursor-pointer sm:bottom-8 sm:right-8"
       >
         <Plus className="h-7 w-7" strokeWidth={2.5} />
       </button>
+
+      {/* Modal de Confirmação de Exclusão */}
+      {personagemParaExcluir && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-4 backdrop-blur-sm sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="titulo-excluir-personagem"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#202026] bg-[#09090b] p-6 shadow-[0_0_50px_-15px_rgba(244,0,52,0.4)]">
+            <div className="mb-4 flex items-center justify-between">
+              <h2
+                id="titulo-excluir-personagem"
+                className="text-base font-bold text-white"
+              >
+                Apagar personagem
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPersonagemParaExcluir(null)}
+                aria-label="Fechar"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-900 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-zinc-300">
+              Tem certeza que deseja apagar{" "}
+              <span className="font-semibold text-white">
+                {personagemParaExcluir.nome}
+              </span>
+              ?
+            </p>
+
+            {erroAcao && (
+              <p className="mt-3 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                {erroAcao}
+              </p>
+            )}
+
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                disabled={excluindo}
+                onClick={() => setPersonagemParaExcluir(null)}
+                className="h-11 flex-1 rounded-xl border border-zinc-800 bg-[#121216] text-sm font-medium text-zinc-300 hover:text-white disabled:opacity-60 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={excluindo}
+                onClick={handleConfirmarExclusao}
+                className="h-11 flex-1 rounded-xl bg-[#f40034] text-sm font-semibold text-white shadow-[0_0_20px_-6px_rgba(244,0,52,0.8)] hover:bg-[#ff1f4f] disabled:opacity-60 cursor-pointer"
+              >
+                {excluindo ? "Apagando..." : "Apagar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Novo Personagem */}
       {modalPersonagemAberto && (
@@ -472,14 +580,26 @@ export function HomeScreen() {
   );
 }
 
-function PersonagemCard({ personagem }: { personagem: PersonagemResumo }) {
+function PersonagemCard({
+  personagem,
+  onAbrir,
+  onSolicitarExclusao,
+}: {
+  personagem: PersonagemResumo;
+  onAbrir: () => void;
+  onSolicitarExclusao: () => void;
+}) {
   const nivelTotal = Array.isArray(personagem.niveis)
     ? personagem.niveis.length || 1
     : 1;
 
   return (
-    <div className="group flex items-center justify-between rounded-xl border border-zinc-800/90 bg-[#0d0d11] p-4 transition-all hover:border-[#f40034]/50">
-      <div className="flex items-center gap-3 min-w-0">
+    <div className="group flex items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-[#0d0d11] p-4 transition-all hover:border-[#f40034]/50">
+      <button
+        type="button"
+        onClick={onAbrir}
+        className="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
+      >
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#f40034]/30 bg-[#f40034]/10 text-[#f40034]">
           <User className="h-5 w-5" />
         </div>
@@ -491,11 +611,23 @@ function PersonagemCard({ personagem }: { personagem: PersonagemResumo }) {
             {personagem.tendencia} • {personagem.jogador_nome}
           </p>
         </div>
-      </div>
+      </button>
 
-      <div className="ml-3 flex items-center gap-1 rounded-lg border border-zinc-800 bg-black px-2 py-1 font-mono text-xs text-zinc-300 shrink-0">
-        <Shield className="h-3 w-3 text-[#f40034]" />
-        <span>Nv {nivelTotal}</span>
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-black px-2 py-1 font-mono text-xs text-zinc-300">
+          <Shield className="h-3 w-3 text-[#f40034]" />
+          <span>Nv {nivelTotal}</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onSolicitarExclusao}
+          aria-label={`Apagar ${personagem.nome}`}
+          title="Apagar personagem"
+          className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-black text-zinc-400 transition-colors hover:border-[#f40034]/60 hover:bg-[#f40034]/10 hover:text-[#f40034] cursor-pointer"
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
       </div>
     </div>
   );
