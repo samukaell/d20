@@ -39,6 +39,7 @@ import {
   avaliarCondicao,
   avaliarFormula,
 } from "@/engine/avaliadorFormulas";
+import { calcularLimitesMagia } from "@/engine/limitesMagia";
 
 type TamanhoDnd =
   | "miudo"
@@ -373,15 +374,44 @@ export function NovoPersonagemScreen() {
 
   const ehConjuradorNivel1 = classesConjuradorasAtivas.length > 0;
 
+  const obterCirculoMagia = useCallback(
+    (magia: RegraSrdBasica, classe?: RegraSrdBasica): number => {
+      const json = magia.regra_json;
+      if (
+        classe &&
+        json?.circulo_por_classe &&
+        typeof json.circulo_por_classe === "object"
+      ) {
+        const norm = (s: string) =>
+          s
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "");
+        const nomeN = norm(classe.nome_pt);
+        const slugN = norm(classe.slug_canonico);
+        const entrada = Object.entries(json.circulo_por_classe).find(([k]) => {
+          const kn = norm(k);
+          return nomeN.includes(kn) || slugN.includes(kn) || kn.includes(nomeN);
+        });
+        if (entrada && typeof entrada[1] === "number") {
+          return entrada[1];
+        }
+      }
+      return typeof json?.circulo === "number" ? json.circulo : 0;
+    },
+    []
+  );
+
   // Magias 100% da API (public.regras_compendio)
   const todasMagiasUnificadas = useMemo(() => {
+    const clsPrincipal = classesConjuradorasAtivas[0]?.classe;
     return [...magiasBanco].sort((a, b) => {
-      const ca = a.regra_json?.circulo ?? 0;
-      const cb = b.regra_json?.circulo ?? 0;
+      const ca = obterCirculoMagia(a, clsPrincipal);
+      const cb = obterCirculoMagia(b, clsPrincipal);
       if (ca !== cb) return ca - cb;
       return a.nome_pt.localeCompare(b.nome_pt);
     });
-  }, [magiasBanco]);
+  }, [magiasBanco, classesConjuradorasAtivas, obterCirculoMagia]);
 
   // Magias disponíveis para as classes conjuradoras ativas no nível atual
   const magiasDisponiveis = useMemo(() => {
@@ -1189,12 +1219,35 @@ export function NovoPersonagemScreen() {
     );
   };
 
+  const limitesMagiaAtuais = useMemo(() => {
+    const principal = classesConjuradorasAtivas[0];
+    if (!principal) return null;
+    const atribKey =
+      principal.classe.regra_json?.atributo_conjuracao ?? "sabedoria";
+    const valorAtrib = resumoCalculado.totais[atribKey] ?? 10;
+    return calcularLimitesMagia(principal.classe, principal.niveis, valorAtrib);
+  }, [classesConjuradorasAtivas, resumoCalculado.totais]);
+
   const toggleMagia = (magiaId: string) => {
-    setMagiasSelecionadas((prev) =>
-      prev.includes(magiaId)
-        ? prev.filter((id) => id !== magiaId)
-        : [...prev, magiaId]
-    );
+    const clsPrincipal = classesConjuradorasAtivas[0]?.classe;
+    setMagiasSelecionadas((prev) => {
+      if (prev.includes(magiaId)) {
+        return prev.filter((id) => id !== magiaId);
+      }
+      if (limitesMagiaAtuais) {
+        const magia = todasMagiasUnificadas.find((m) => m.id === magiaId);
+        const circulo = magia ? obterCirculoMagia(magia, clsPrincipal) : 0;
+        const limite = limitesMagiaAtuais.limitesPorCirculo[circulo] ?? 0;
+        const jaNoCirculo = prev.filter((id) => {
+          const m = todasMagiasUnificadas.find((x) => x.id === id);
+          return (m ? obterCirculoMagia(m, clsPrincipal) : 0) === circulo;
+        }).length;
+        if (jaNoCirculo >= limite) {
+          return prev;
+        }
+      }
+      return [...prev, magiaId];
+    });
   };
 
   const exigeEscolhaDeArma = (talento: RegraSrdBasica) => {
@@ -1353,6 +1406,15 @@ export function NovoPersonagemScreen() {
     setFeedback(null);
 
     const primeiraClasseConjuradora = classesConjuradorasAtivas[0]?.classe;
+    const magiasPorCirculo: Record<string, string[]> = {};
+    for (const id of magiasSelecionadas) {
+      const m = todasMagiasUnificadas.find((x) => x.id === id);
+      const c = m ? obterCirculoMagia(m, primeiraClasseConjuradora) : 0;
+      const chave = `circulo_${c}`;
+      if (!magiasPorCirculo[chave]) magiasPorCirculo[chave] = [];
+      magiasPorCirculo[chave].push(id);
+    }
+
     const grimoriosPayload =
       ehConjuradorNivel1 &&
       primeiraClasseConjuradora &&
@@ -1361,16 +1423,7 @@ export function NovoPersonagemScreen() {
             {
               classe_id: primeiraClasseConjuradora.id,
               nome_grimorio: `Grimório de ${primeiraClasseConjuradora.nome_pt}`,
-              magias_conhecidas: {
-                circulo_0: magiasSelecionadas.filter((id) => {
-                  const m = todasMagiasUnificadas.find((x) => x.id === id);
-                  return (m?.regra_json?.circulo ?? 0) === 0;
-                }),
-                circulo_1: magiasSelecionadas.filter((id) => {
-                  const m = todasMagiasUnificadas.find((x) => x.id === id);
-                  return (m?.regra_json?.circulo ?? 1) === 1;
-                }),
-              },
+              magias_conhecidas: magiasPorCirculo,
             },
           ]
         : [];
@@ -2501,93 +2554,191 @@ export function NovoPersonagemScreen() {
               </div>
             </section>
 
-            {/* 6. Magias (apenas para conjuradores com nivel_conjurador_inicio <= 1) */}
-            {ehConjuradorNivel1 && (
-              <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#f40034]">
-                      <BookOpen className="h-4 w-4" />
-                      <span>5. Magias Disponíveis (Nível 1)</span>
-                    </h2>
-                    <p className="mt-0.5 text-xs text-zinc-400">
-                      Círculos 0 e 1 carregados da API.
-                    </p>
-                  </div>
-                  <span className="rounded-full border border-zinc-800 bg-black px-3 py-1 font-mono text-xs text-zinc-300">
-                    {magiasSelecionadas.length} selecionadas
-                  </span>
-                </div>
+            {/* 6. Magias (apenas para conjuradores com nivel_conjurador_inicio <= nivelNaClasse) */}
+            {ehConjuradorNivel1 &&
+              limitesMagiaAtuais &&
+              (() => {
+                const clsPrincipal = classesConjuradorasAtivas[0]?.classe;
+                const atribKey =
+                  clsPrincipal?.regra_json?.atributo_conjuracao ?? "sabedoria";
+                const valorAtrib = resumoCalculado.totais[atribKey] ?? 10;
+                const circulosDisponiveis = Array.from(
+                  new Set([
+                    ...Object.keys(limitesMagiaAtuais.limitesPorCirculo).map(
+                      Number
+                    ),
+                    ...magiasDisponiveis.map((m) =>
+                      obterCirculoMagia(m, clsPrincipal)
+                    ),
+                  ])
+                ).sort((a, b) => a - b);
 
-                {magiasDisponiveis.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-zinc-800 bg-black/50 p-4 text-center text-xs text-zinc-400">
-                    Nenhuma magia de círculo 0 ou 1 cadastrada no banco para{" "}
-                    {classeSelecionada?.nome_pt} ainda.
-                  </p>
-                ) : (
-                  <>
-                    <div className="relative mb-3">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-                      <input
-                        type="text"
-                        value={buscaMagia}
-                        onChange={(e) => setBuscaMagia(e.target.value)}
-                        placeholder="Buscar magia..."
-                        className="h-10 w-full rounded-xl border border-zinc-800 bg-[#121216] pl-9 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="max-h-72 grid grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-                      {magiasDisponiveis
-                        .filter((m) =>
-                          buscaMagia.trim()
-                            ? m.nome_pt
-                                .toLowerCase()
-                                .includes(buscaMagia.trim().toLowerCase()) ||
-                              m.nome_en
-                                .toLowerCase()
-                                .includes(buscaMagia.trim().toLowerCase())
-                            : true
-                        )
-                        .map((magia) => {
-                          const marcada = magiasSelecionadas.includes(magia.id);
-                          const circulo = magia.regra_json?.circulo ?? 0;
-
+                return (
+                  <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#f40034]">
+                          <BookOpen className="h-4 w-4" />
+                          <span>6. {limitesMagiaAtuais.rotulo}</span>
+                        </h2>
+                        <p className="mt-0.5 text-xs text-zinc-400">
+                          Selecione até o limite de cada círculo (exige{" "}
+                          {atribKey.slice(0, 3).toUpperCase()} ≥ 10 + círculo).
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {circulosDisponiveis.map((c) => {
+                          const lim =
+                            limitesMagiaAtuais.limitesPorCirculo[c] ?? 0;
+                          const usadas = magiasSelecionadas.filter((id) => {
+                            const m = todasMagiasUnificadas.find(
+                              (x) => x.id === id
+                            );
+                            return (
+                              (m ? obterCirculoMagia(m, clsPrincipal) : 0) === c
+                            );
+                          }).length;
                           return (
-                            <button
-                              key={magia.id}
-                              type="button"
-                              onClick={() => toggleMagia(magia.id)}
-                              className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                                marcada
-                                  ? "border-[#f40034] bg-[#f40034]/12 text-white"
-                                  : "border-zinc-800/80 bg-[#121216] text-zinc-300 hover:border-zinc-700"
+                            <span
+                              key={c}
+                              className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold ${
+                                lim === 0
+                                  ? "border-zinc-800 bg-zinc-950 text-zinc-500"
+                                  : usadas >= lim
+                                    ? "border-[#f40034]/60 bg-[#f40034]/15 text-white"
+                                    : "border-zinc-800 bg-black text-zinc-300"
                               }`}
                             >
-                              <div className="min-w-0 pr-2">
-                                <p className="truncate text-xs font-semibold">
-                                  {magia.nome_pt}
-                                </p>
-                                <p className="truncate text-[10px] text-zinc-400">
-                                  {magia.regra_json?.escola || "Magia"} •{" "}
-                                  {circulo}º círculo
-                                </p>
-                              </div>
-                              <span
-                                className={`h-4 w-4 shrink-0 rounded border ${
-                                  marcada
-                                    ? "border-[#f40034] bg-[#f40034]"
-                                    : "border-zinc-600 bg-black"
-                                }`}
-                              />
-                            </button>
+                              {c}º: {usadas}/{lim}
+                            </span>
                           );
                         })}
+                      </div>
                     </div>
-                  </>
-                )}
-              </section>
-            )}
+
+                    {magiasDisponiveis.length === 0 ? (
+                      <p className="rounded-xl border border-dashed border-zinc-800 bg-black/50 p-4 text-center text-xs text-zinc-400">
+                        Nenhuma magia disponível cadastrada no banco para esta
+                        classe ainda.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="relative mb-4">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                          <input
+                            type="text"
+                            value={buscaMagia}
+                            onChange={(e) => setBuscaMagia(e.target.value)}
+                            placeholder="Buscar magia..."
+                            className="h-10 w-full rounded-xl border border-zinc-800 bg-[#121216] pl-9 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="max-h-96 space-y-4 overflow-y-auto pr-1">
+                          {circulosDisponiveis.map((circulo) => {
+                            const limiteCirculo =
+                              limitesMagiaAtuais.limitesPorCirculo[circulo] ?? 0;
+                            const usadasCirculo = magiasSelecionadas.filter(
+                              (id) => {
+                                const x = todasMagiasUnificadas.find(
+                                  (item) => item.id === id
+                                );
+                                return (
+                                  (x
+                                    ? obterCirculoMagia(x, clsPrincipal)
+                                    : 0) === circulo
+                                );
+                              }
+                            ).length;
+
+                            const magiasDoCirculo = magiasDisponiveis.filter(
+                              (m) => {
+                                if (
+                                  obterCirculoMagia(m, clsPrincipal) !== circulo
+                                ) {
+                                  return false;
+                                }
+                                return buscaMagia.trim()
+                                  ? m.nome_pt
+                                      .toLowerCase()
+                                      .includes(
+                                        buscaMagia.trim().toLowerCase()
+                                      ) ||
+                                      m.nome_en
+                                        .toLowerCase()
+                                        .includes(
+                                          buscaMagia.trim().toLowerCase()
+                                        )
+                                  : true;
+                              }
+                            );
+
+                            if (magiasDoCirculo.length === 0) return null;
+
+                            return (
+                              <div key={circulo} className="space-y-2">
+                                <div className="flex items-center justify-between border-b border-zinc-800/80 pb-1">
+                                  <span className="font-mono text-xs font-bold uppercase text-[#f40034]">
+                                    {circulo}º Círculo
+                                  </span>
+                                  <span className="font-mono text-[11px] text-zinc-400">
+                                    {valorAtrib < 10 + circulo
+                                      ? `Requer ${atribKey.slice(0, 3).toUpperCase()} ${10 + circulo}+`
+                                      : `${usadasCirculo} / ${limiteCirculo} selecionadas`}
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  {magiasDoCirculo.map((magia) => {
+                                    const marcada =
+                                      magiasSelecionadas.includes(magia.id);
+                                    const bloqueada =
+                                      !marcada &&
+                                      (limiteCirculo <= 0 ||
+                                        usadasCirculo >= limiteCirculo);
+
+                                    return (
+                                      <button
+                                        key={magia.id}
+                                        type="button"
+                                        disabled={bloqueada}
+                                        onClick={() => toggleMagia(magia.id)}
+                                        className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                                          marcada
+                                            ? "border-[#f40034] bg-[#f40034]/12 text-white cursor-pointer"
+                                            : bloqueada
+                                              ? "border-zinc-800/60 bg-[#0d0d11] text-zinc-500 opacity-55 cursor-not-allowed"
+                                              : "border-zinc-800/80 bg-[#121216] text-zinc-300 hover:border-zinc-700 cursor-pointer"
+                                        }`}
+                                      >
+                                        <div className="min-w-0 pr-2">
+                                          <p className="truncate text-xs font-semibold">
+                                            {magia.nome_pt}
+                                          </p>
+                                          <p className="truncate text-[10px] text-zinc-400">
+                                            {magia.regra_json?.escola || "Magia"}
+                                          </p>
+                                        </div>
+                                        <span
+                                          className={`h-4 w-4 shrink-0 rounded border ${
+                                            marcada
+                                              ? "border-[#f40034] bg-[#f40034]"
+                                              : "border-zinc-600 bg-black"
+                                          }`}
+                                        />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </section>
+                );
+              })()}
 
             {/* Regras Opcionais */}
             <section className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 sm:p-6">
