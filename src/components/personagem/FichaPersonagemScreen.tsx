@@ -219,6 +219,13 @@ export function FichaPersonagemScreen() {
   const [especializacaoCombateX, setEspecializacaoCombateX] = useState(0);
   const [apenasPericiasTreinadas, setApenasPericiasTreinadas] = useState(false);
 
+  // Área dedicada de Magias de Buff no Modo Combate (com cache em localStorage)
+  const [buscaMagiaBuff, setBuscaMagiaBuff] = useState("");
+  const [magiasBuffAtivas, setMagiasBuffAtivas] = useState<
+    Record<string, boolean>
+  >({});
+  const [magiasBuffCacheIds, setMagiasBuffCacheIds] = useState<string[]>([]);
+
   // Estado da aba Level Up
   const [upClasseId, setUpClasseId] = useState<string>("");
   const [upPvRolado, setUpPvRolado] = useState<number>(5);
@@ -228,6 +235,13 @@ export function FichaPersonagemScreen() {
   const [upTalentosIds, setUpTalentosIds] = useState<string[]>([]);
   const [salvandoLevelUp, setSalvandoLevelUp] = useState(false);
   const [msgLevelUp, setMsgLevelUp] = useState<string | null>(null);
+
+  // Pop-up personalizado de Auditoria Matemática (breakdown de bônus)
+  const [auditoriaModal, setAuditoriaModal] = useState<{
+    titulo: string;
+    total: string;
+    itens: Array<{ fonte: string; valor: number; buff?: boolean; ignorado?: boolean }>;
+  } | null>(null);
 
   // Painel inline para adicionar item no Inventário (com busca)
   const [painelAddItemAberto, setPainelAddItemAberto] = useState(false);
@@ -318,6 +332,34 @@ export function FichaPersonagemScreen() {
       buffsInit[ef.regra_id] = true;
     }
     setBuffsAtivos(buffsInit);
+
+    // Carrega magias de buff em cache (localStorage) para acesso rápido
+    if (typeof window !== "undefined") {
+      try {
+        const salvoCache = window.localStorage.getItem(
+          `d20_buff_magias_cache_${p.id}`
+        );
+        if (salvoCache) {
+          const parsed = JSON.parse(salvoCache) as string[];
+          if (Array.isArray(parsed)) setMagiasBuffCacheIds(parsed);
+        }
+        const salvoAtivas = window.localStorage.getItem(
+          `d20_buff_magias_ativas_${p.id}`
+        );
+        if (salvoAtivas) {
+          const parsedAtivas = JSON.parse(salvoAtivas) as Record<
+            string,
+            boolean
+          >;
+          if (parsedAtivas && typeof parsedAtivas === "object") {
+            setMagiasBuffAtivas(parsedAtivas);
+          }
+        }
+      } catch {
+        // Ignora erro de parse no localStorage
+      }
+    }
+
     setCarregando(false);
   }, [router]);
 
@@ -333,6 +375,45 @@ export function FichaPersonagemScreen() {
     for (const r of regras) m.set(r.id, r);
     return m;
   }, [regras]);
+
+  // Todas as magias de buff disponíveis na API (que possuam modificadores ou modo toggle)
+  const todasMagiasBuffSistema = useMemo(() => {
+    return regras
+      .filter(
+        (r) =>
+          r.tipo === "magia" &&
+          ((r.regra_json?.modificadores?.length ?? 0) > 0 ||
+            (r.regra_json as { modo_ativacao?: string })?.modo_ativacao ===
+              "toggle")
+      )
+      .sort((a, b) => a.nome_pt.localeCompare(b.nome_pt));
+  }, [regras]);
+
+  const toggleMagiaBuff = (magiaId: string) => {
+    setMagiasBuffAtivas((prev) => {
+      const novoValor = !prev[magiaId];
+      const atualizado = { ...prev, [magiaId]: novoValor };
+      if (personagem && typeof window !== "undefined") {
+        window.localStorage.setItem(
+          `d20_buff_magias_ativas_${personagem.id}`,
+          JSON.stringify(atualizado)
+        );
+      }
+      return atualizado;
+    });
+
+    setMagiasBuffCacheIds((prev) => {
+      if (prev.includes(magiaId)) return prev;
+      const atualizado = [magiaId, ...prev];
+      if (personagem && typeof window !== "undefined") {
+        window.localStorage.setItem(
+          `d20_buff_magias_cache_${personagem.id}`,
+          JSON.stringify(atualizado)
+        );
+      }
+      return atualizado;
+    });
+  };
 
   // Motor de cálculo completo da ficha (com buffs e sliders do Modo Combate)
   const calculado = useMemo(() => {
@@ -399,7 +480,11 @@ export function FichaPersonagemScreen() {
       }
     }
 
-    // Buffs de atributo (Fúria, Fatigado)
+    // Buffs de atributo (Fúria, Fatigado + Magias de Buff ativas)
+    const magiasBuffSelecionadasObjs = todasMagiasBuffSistema.filter(
+      (m) => magiasBuffAtivas[m.id]
+    );
+
     const modsBuffAtrib: Record<ChaveAtributo, number> = {
       forca: (buffsAtivos.furia ? 4 : 0) + (buffsAtivos.fatigado ? -2 : 0),
       destreza: buffsAtivos.fatigado ? -2 : 0,
@@ -408,6 +493,19 @@ export function FichaPersonagemScreen() {
       sabedoria: 0,
       carisma: 0,
     };
+
+    for (const magia of magiasBuffSelecionadasObjs) {
+      for (const m of magia.regra_json?.modificadores ?? []) {
+        if (m.alvo.startsWith("atributo.")) {
+          const chave = m.alvo.replace("atributo.", "") as ChaveAtributo;
+          if (chave in modsBuffAtrib) {
+            modsBuffAtrib[chave] += avaliarFormula(m.formula, {
+              nivel: { total: nivelTotal, conjurador: nivelTotal },
+            });
+          }
+        }
+      }
+    }
 
     const atributosTotais: Record<ChaveAtributo, number> = {
       forca:
@@ -519,14 +617,67 @@ export function FichaPersonagemScreen() {
             )?.formula ?? 0
           );
 
+    // Avalia bônus das Magias de Buff ativas (CA, TRs, Iniciativa, Ataque, Dano)
+    let buffMagiaCaArmadura = 0;
+    let buffMagiaCaEscudo = 0;
+    let buffMagiaCaNatural = 0;
+    let buffMagiaCaDeflexao = 0;
+    let buffMagiaCaEsquiva = 0;
+    let buffMagiaCaOutros = 0;
+    let buffMagiaFort = 0;
+    let buffMagiaRef = 0;
+    let buffMagiaVon = 0;
+    let buffMagiaIni = 0;
+    let buffMagiaAtqTodos = 0;
+    let buffMagiaAtqCorpo = 0;
+    let buffMagiaAtqDist = 0;
+    let buffMagiaAtqExtra = 0;
+    let buffMagiaDanoTodos = 0;
+    let buffMagiaDanoCorpo = 0;
+    let buffMagiaDanoDist = 0;
+
+    for (const magia of magiasBuffSelecionadasObjs) {
+      for (const m of magia.regra_json?.modificadores ?? []) {
+        if (m.alvo.startsWith("atributo.")) continue;
+        const val = avaliarFormula(m.formula, {
+          mod: mods,
+          nivel: { total: nivelTotal, conjurador: nivelTotal },
+          bba,
+        });
+        if (m.alvo === "ca.armadura")
+          buffMagiaCaArmadura = Math.max(buffMagiaCaArmadura, val);
+        else if (m.alvo === "ca.escudo")
+          buffMagiaCaEscudo = Math.max(buffMagiaCaEscudo, val);
+        else if (m.alvo === "ca.natural")
+          buffMagiaCaNatural = Math.max(buffMagiaCaNatural, val);
+        else if (m.alvo === "ca.deflexao")
+          buffMagiaCaDeflexao = Math.max(buffMagiaCaDeflexao, val);
+        else if (m.alvo === "ca.esquiva") buffMagiaCaEsquiva += val;
+        else if (m.alvo === "ca.outros") buffMagiaCaOutros += val;
+        else if (m.alvo === "tr.fortitude") buffMagiaFort += val;
+        else if (m.alvo === "tr.reflexos") buffMagiaRef += val;
+        else if (m.alvo === "tr.vontade") buffMagiaVon += val;
+        else if (m.alvo === "iniciativa") buffMagiaIni += val;
+        else if (m.alvo === "ataque.todos") buffMagiaAtqTodos += val;
+        else if (m.alvo === "ataque.corpo_a_corpo") buffMagiaAtqCorpo += val;
+        else if (m.alvo === "ataque.distancia") buffMagiaAtqDist += val;
+        else if (m.alvo === "ataque.extra") buffMagiaAtqExtra += val;
+        else if (m.alvo === "dano.todos") buffMagiaDanoTodos += val;
+        else if (m.alvo === "dano.corpo_a_corpo") buffMagiaDanoCorpo += val;
+        else if (m.alvo === "dano.distancia") buffMagiaDanoDist += val;
+      }
+    }
+
     // Empilhamento oficial 3.5: Armadura Arcana (+4) vs Armadura física; Escudo Arcano (+4) vs Escudo físico
     const caArmadura = Math.max(
       bonusArmaduraItem,
-      buffsAtivos.armadura_arcana ? 4 : 0
+      buffsAtivos.armadura_arcana ? 4 : 0,
+      buffMagiaCaArmadura
     );
     const caEscudo = Math.max(
       bonusEscudoItem,
-      buffsAtivos.escudo_arcano ? 4 : 0
+      buffsAtivos.escudo_arcano ? 4 : 0,
+      buffMagiaCaEscudo
     );
 
     let modDesCa = mods.destreza;
@@ -594,11 +745,15 @@ export function FichaPersonagemScreen() {
         0
       ) + bonusPvTalentos;
 
-    // CA Total, Toque e Surpresa (com buffs e slider Especialização em Combate)
+    // CA Total, Toque e Surpresa (com buffs, magias de buff e slider Especialização em Combate)
     const caEsquiva =
-      (buffsAtivos.velocidade ? 1 : 0) + especializacaoCombateX;
+      (buffsAtivos.velocidade ? 1 : 0) +
+      especializacaoCombateX +
+      buffMagiaCaEsquiva;
     const caOutrosBuffs =
-      (buffsAtivos.furia ? -2 : 0) + (buffsAtivos.investida ? -2 : 0);
+      (buffsAtivos.furia ? -2 : 0) +
+      (buffsAtivos.investida ? -2 : 0) +
+      buffMagiaCaOutros;
 
     const caTotal =
       10 +
@@ -606,37 +761,50 @@ export function FichaPersonagemScreen() {
       modTamanho +
       caArmadura +
       caEscudo +
+      buffMagiaCaNatural +
+      buffMagiaCaDeflexao +
       caEsquiva +
       caOutrosBuffs +
       bonusCaTalentos;
     const caToque =
-      10 + modDesCa + modTamanho + caEsquiva + caOutrosBuffs + bonusCaTalentos;
+      10 +
+      modDesCa +
+      modTamanho +
+      buffMagiaCaDeflexao +
+      caEsquiva +
+      caOutrosBuffs +
+      bonusCaTalentos;
     const caSurpresa =
       10 +
       Math.min(0, modDesCa) +
       modTamanho +
       caArmadura +
       caEscudo +
+      buffMagiaCaNatural +
+      buffMagiaCaDeflexao +
       caOutrosBuffs +
       bonusCaTalentos;
 
     // TRs finais
     const penAbalado = buffsAtivos.abalado ? -2 : 0;
-    const fortitude = fortBase + mods.constituicao + bonusFortTalentos + penAbalado;
+    const fortitude =
+      fortBase + mods.constituicao + bonusFortTalentos + penAbalado + buffMagiaFort;
     const reflexos =
       refBase +
       mods.destreza +
       bonusRefTalentos +
       (buffsAtivos.velocidade ? 1 : 0) +
-      penAbalado;
+      penAbalado +
+      buffMagiaRef;
     const vontade =
       vonBase +
       mods.sabedoria +
       bonusVonTalentos +
       (buffsAtivos.furia ? 2 : 0) +
-      penAbalado;
+      penAbalado +
+      buffMagiaVon;
 
-    const iniciativa = mods.destreza + bonusIniTalentos;
+    const iniciativa = mods.destreza + bonusIniTalentos + buffMagiaIni;
 
     // Deslocamento (com reduz_deslocamento da armadura)
     const deslBase = raca?.regra_json?.deslocamento_metros ?? 9;
@@ -741,6 +909,8 @@ export function FichaPersonagemScreen() {
           (buffsAtivos.bencao ? 1 : 0) +
           (buffsAtivos.flanqueando && arma.tipo === "corpo_a_corpo" ? 2 : 0) +
           (buffsAtivos.investida && arma.tipo === "corpo_a_corpo" ? 2 : 0) +
+          buffMagiaAtqTodos +
+          (arma.tipo === "corpo_a_corpo" ? buffMagiaAtqCorpo : buffMagiaAtqDist) +
           penAbalado +
           penDuasArmas -
           (arma.tipo === "corpo_a_corpo" ? ataquePoderosoX : 0) -
@@ -751,9 +921,9 @@ export function FichaPersonagemScreen() {
 
         rotinaDetalhada.push({ rotulo: "1º Ataque", bonus: atqPrincipal });
 
-        if (buffsAtivos.velocidade) {
+        if (buffsAtivos.velocidade || buffMagiaAtqExtra > 0) {
           rotinaDetalhada.push({
-            rotulo: "Extra (Velocidade)",
+            rotulo: "Extra (Velocidade/Buff)",
             bonus: atqPrincipal,
           });
         }
@@ -804,7 +974,14 @@ export function FichaPersonagemScreen() {
               ? ataquePoderosoX * 2
               : ataquePoderosoX
             : 0;
-        const danoTotalBonus = danoFor + bonusDanoArma + danoAp;
+        const danoTotalBonus =
+          danoFor +
+          bonusDanoArma +
+          danoAp +
+          buffMagiaDanoTodos +
+          (arma.tipo === "corpo_a_corpo"
+            ? buffMagiaDanoCorpo
+            : buffMagiaDanoDist);
         const critico = dobrarCritico
           ? dobrarMargemCritico(arma.critico)
           : arma.critico;
@@ -933,11 +1110,95 @@ export function FichaPersonagemScreen() {
       bbaProx -= 5;
     }
 
+    // Rastreamento de quais campos estão sob efeito de buff/habilidade + auditoria
+    const caBuffada =
+      modsBuffAtrib.destreza !== 0 ||
+      Boolean(buffsAtivos.armadura_arcana) ||
+      Boolean(buffsAtivos.escudo_arcano) ||
+      Boolean(buffsAtivos.velocidade) ||
+      Boolean(buffsAtivos.furia) ||
+      Boolean(buffsAtivos.investida) ||
+      especializacaoCombateX > 0 ||
+      buffMagiaCaArmadura !== 0 ||
+      buffMagiaCaEscudo !== 0 ||
+      buffMagiaCaNatural !== 0 ||
+      buffMagiaCaDeflexao !== 0 ||
+      buffMagiaCaEsquiva !== 0 ||
+      buffMagiaCaOutros !== 0;
+
+    const iniBuffada = modsBuffAtrib.destreza !== 0 || buffMagiaIni !== 0;
+    const fortBuffada =
+      modsBuffAtrib.constituicao !== 0 || penAbalado !== 0 || buffMagiaFort !== 0;
+    const refBuffada =
+      modsBuffAtrib.destreza !== 0 ||
+      Boolean(buffsAtivos.velocidade) ||
+      penAbalado !== 0 ||
+      buffMagiaRef !== 0;
+    const vonBuffada =
+      modsBuffAtrib.sabedoria !== 0 ||
+      Boolean(buffsAtivos.furia) ||
+      penAbalado !== 0 ||
+      buffMagiaVon !== 0;
+
+    const auditoriaCa: Array<{ fonte: string; valor: number; buff?: boolean; ignorado?: boolean }> = [
+      { fonte: "Base", valor: 10 },
+      { fonte: "Destreza (efetiva)", valor: modDesCa, buff: modsBuffAtrib.destreza !== 0 },
+      ...(modTamanho !== 0 ? [{ fonte: "Tamanho", valor: modTamanho }] : []),
+      ...(bonusArmaduraItem > 0
+        ? [
+            {
+              fonte: "Armadura (item)",
+              valor: bonusArmaduraItem,
+              ignorado: caArmadura > bonusArmaduraItem,
+            },
+          ]
+        : []),
+      ...(buffsAtivos.armadura_arcana
+        ? [{ fonte: "Armadura Arcana", valor: 4, buff: true, ignorado: caArmadura > 4 }]
+        : []),
+      ...(buffMagiaCaArmadura > 0
+        ? [{ fonte: "Magia (Armadura)", valor: buffMagiaCaArmadura, buff: true }]
+        : []),
+      ...(bonusEscudoItem > 0
+        ? [
+            {
+              fonte: "Escudo (item)",
+              valor: bonusEscudoItem,
+              ignorado: caEscudo > bonusEscudoItem,
+            },
+          ]
+        : []),
+      ...(buffsAtivos.escudo_arcano
+        ? [{ fonte: "Escudo Arcano", valor: 4, buff: true, ignorado: caEscudo > 4 }]
+        : []),
+      ...(buffMagiaCaEscudo > 0
+        ? [{ fonte: "Magia (Escudo)", valor: buffMagiaCaEscudo, buff: true }]
+        : []),
+      ...(buffMagiaCaNatural !== 0
+        ? [{ fonte: "Magia (Natural)", valor: buffMagiaCaNatural, buff: true }]
+        : []),
+      ...(buffMagiaCaDeflexao !== 0
+        ? [{ fonte: "Magia (Deflexão)", valor: buffMagiaCaDeflexao, buff: true }]
+        : []),
+      ...(caEsquiva !== 0
+        ? [{ fonte: "Esquiva (Buffs/Combate)", valor: caEsquiva, buff: true }]
+        : []),
+      ...(caOutrosBuffs !== 0
+        ? [{ fonte: "Fúria / Investida / Outros", valor: caOutrosBuffs, buff: true }]
+        : []),
+      ...(bonusCaTalentos !== 0
+        ? [{ fonte: "Talentos", valor: bonusCaTalentos }]
+        : []),
+    ];
+
     return {
       raca,
       nivelTotal,
       resumoClasses,
       atributosTotais,
+      modsRaciais,
+      melhoriasNivel,
+      modsBuffAtrib,
       mods,
       bba,
       bbaIterativo,
@@ -945,6 +1206,9 @@ export function FichaPersonagemScreen() {
       caTotal,
       caToque,
       caSurpresa,
+      fortBase,
+      refBase,
+      vonBase,
       fortitude,
       reflexos,
       vontade,
@@ -961,11 +1225,19 @@ export function FichaPersonagemScreen() {
       temEspecializacaoAprimorada,
       dadosAtaqueFurtivo,
       buffsDisponiveis,
+      caBuffada,
+      iniBuffada,
+      fortBuffada,
+      refBuffada,
+      vonBuffada,
+      auditoriaCa,
     };
   }, [
     personagem,
     mapaRegras,
     buffsAtivos,
+    todasMagiasBuffSistema,
+    magiasBuffAtivas,
     ataquePoderosoX,
     especializacaoCombateX,
   ]);
@@ -1383,11 +1655,33 @@ export function FichaPersonagemScreen() {
                 </div>
               </section>
 
-              {/* CA, Iniciativa, Deslocamento e TRs */}
+              {/* CA, Iniciativa, Deslocamento e TRs (clicáveis para Auditoria) */}
               <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:col-span-7">
-                <div className="rounded-2xl border border-[#202026] bg-[#09090b] p-4 text-center">
-                  <Shield className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
-                  <div className="font-mono text-3xl font-black tabular-nums text-white">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAuditoriaModal({
+                      titulo: "Classe de Armadura (CA)",
+                      total: String(calculado.caTotal),
+                      itens: calculado.auditoriaCa,
+                    })
+                  }
+                  className={`rounded-2xl border p-4 text-center transition-all cursor-pointer ${
+                    calculado.caBuffada
+                      ? "border-emerald-500/60 bg-emerald-500/10 shadow-[0_0_20px_-8px_rgba(16,185,129,0.6)]"
+                      : "border-[#202026] bg-[#09090b] hover:border-[#f40034]/50"
+                  }`}
+                >
+                  <Shield
+                    className={`mx-auto mb-1 h-4 w-4 ${
+                      calculado.caBuffada ? "text-emerald-400" : "text-[#f40034]"
+                    }`}
+                  />
+                  <div
+                    className={`font-mono text-3xl font-black tabular-nums ${
+                      calculado.caBuffada ? "text-emerald-300" : "text-white"
+                    }`}
+                  >
                     {calculado.caTotal}
                   </div>
                   <div className="text-[10px] uppercase tracking-wider text-zinc-400">
@@ -1396,11 +1690,49 @@ export function FichaPersonagemScreen() {
                   <p className="mt-1 font-mono text-[10px] text-zinc-500">
                     Toque {calculado.caToque} • Surp {calculado.caSurpresa}
                   </p>
-                </div>
+                </button>
 
-                <div className="rounded-2xl border border-[#202026] bg-[#09090b] p-4 text-center">
-                  <Zap className="mx-auto mb-1 h-4 w-4 text-[#f40034]" />
-                  <div className="font-mono text-3xl font-black tabular-nums text-white">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAuditoriaModal({
+                      titulo: "Iniciativa",
+                      total: fmtMod(calculado.iniciativa),
+                      itens: [
+                        {
+                          fonte: "Mod. Destreza",
+                          valor: calculado.mods.destreza,
+                          buff: calculado.modsBuffAtrib.destreza !== 0,
+                        },
+                        ...(calculado.iniciativa - calculado.mods.destreza !== 0
+                          ? [
+                              {
+                                fonte: "Talentos / Buffs",
+                                valor:
+                                  calculado.iniciativa - calculado.mods.destreza,
+                                buff: calculado.iniBuffada,
+                              },
+                            ]
+                          : []),
+                      ],
+                    })
+                  }
+                  className={`rounded-2xl border p-4 text-center transition-all cursor-pointer ${
+                    calculado.iniBuffada
+                      ? "border-emerald-500/60 bg-emerald-500/10 shadow-[0_0_20px_-8px_rgba(16,185,129,0.6)]"
+                      : "border-[#202026] bg-[#09090b] hover:border-[#f40034]/50"
+                  }`}
+                >
+                  <Zap
+                    className={`mx-auto mb-1 h-4 w-4 ${
+                      calculado.iniBuffada ? "text-emerald-400" : "text-[#f40034]"
+                    }`}
+                  />
+                  <div
+                    className={`font-mono text-3xl font-black tabular-nums ${
+                      calculado.iniBuffada ? "text-emerald-300" : "text-white"
+                    }`}
+                  >
                     {fmtMod(calculado.iniciativa)}
                   </div>
                   <div className="text-[10px] uppercase tracking-wider text-zinc-400">
@@ -1409,31 +1741,145 @@ export function FichaPersonagemScreen() {
                   <p className="mt-1 font-mono text-[10px] text-zinc-500">
                     Desloc. {calculado.deslocamento}m
                   </p>
-                </div>
+                </button>
 
                 <div className="col-span-2 rounded-2xl border border-[#202026] bg-[#09090b] p-4 sm:col-span-1">
                   <p className="mb-2 text-center text-[10px] font-bold uppercase tracking-wider text-[#f40034]">
                     Testes de Resistência
                   </p>
                   <div className="space-y-1.5 text-xs">
-                    <div className="flex justify-between">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAuditoriaModal({
+                          titulo: "Fortitude",
+                          total: fmtMod(calculado.fortitude),
+                          itens: [
+                            { fonte: "Base (Classes)", valor: calculado.fortBase },
+                            {
+                              fonte: "Mod. Constituição",
+                              valor: calculado.mods.constituicao,
+                              buff: calculado.modsBuffAtrib.constituicao !== 0,
+                            },
+                            ...(calculado.fortitude -
+                              calculado.fortBase -
+                              calculado.mods.constituicao !==
+                            0
+                              ? [
+                                  {
+                                    fonte: "Talentos / Buffs",
+                                    valor:
+                                      calculado.fortitude -
+                                      calculado.fortBase -
+                                      calculado.mods.constituicao,
+                                    buff: calculado.fortBuffada,
+                                  },
+                                ]
+                              : []),
+                          ],
+                        })
+                      }
+                      className="flex w-full justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900 cursor-pointer"
+                    >
                       <span className="text-zinc-400">Fortitude</span>
-                      <span className="font-mono font-bold text-white">
+                      <span
+                        className={`font-mono font-bold ${
+                          calculado.fortBuffada
+                            ? "text-emerald-400"
+                            : "text-white"
+                        }`}
+                      >
                         {fmtMod(calculado.fortitude)}
                       </span>
-                    </div>
-                    <div className="flex justify-between">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAuditoriaModal({
+                          titulo: "Reflexos",
+                          total: fmtMod(calculado.reflexos),
+                          itens: [
+                            { fonte: "Base (Classes)", valor: calculado.refBase },
+                            {
+                              fonte: "Mod. Destreza",
+                              valor: calculado.mods.destreza,
+                              buff: calculado.modsBuffAtrib.destreza !== 0,
+                            },
+                            ...(calculado.reflexos -
+                              calculado.refBase -
+                              calculado.mods.destreza !==
+                            0
+                              ? [
+                                  {
+                                    fonte: "Talentos / Buffs",
+                                    valor:
+                                      calculado.reflexos -
+                                      calculado.refBase -
+                                      calculado.mods.destreza,
+                                    buff: calculado.refBuffada,
+                                  },
+                                ]
+                              : []),
+                          ],
+                        })
+                      }
+                      className="flex w-full justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900 cursor-pointer"
+                    >
                       <span className="text-zinc-400">Reflexos</span>
-                      <span className="font-mono font-bold text-white">
+                      <span
+                        className={`font-mono font-bold ${
+                          calculado.refBuffada
+                            ? "text-emerald-400"
+                            : "text-white"
+                        }`}
+                      >
                         {fmtMod(calculado.reflexos)}
                       </span>
-                    </div>
-                    <div className="flex justify-between">
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAuditoriaModal({
+                          titulo: "Vontade",
+                          total: fmtMod(calculado.vontade),
+                          itens: [
+                            { fonte: "Base (Classes)", valor: calculado.vonBase },
+                            {
+                              fonte: "Mod. Sabedoria",
+                              valor: calculado.mods.sabedoria,
+                              buff: calculado.modsBuffAtrib.sabedoria !== 0,
+                            },
+                            ...(calculado.vontade -
+                              calculado.vonBase -
+                              calculado.mods.sabedoria !==
+                            0
+                              ? [
+                                  {
+                                    fonte: "Talentos / Buffs",
+                                    valor:
+                                      calculado.vontade -
+                                      calculado.vonBase -
+                                      calculado.mods.sabedoria,
+                                    buff: calculado.vonBuffada,
+                                  },
+                                ]
+                              : []),
+                          ],
+                        })
+                      }
+                      className="flex w-full justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900 cursor-pointer"
+                    >
                       <span className="text-zinc-400">Vontade</span>
-                      <span className="font-mono font-bold text-white">
+                      <span
+                        className={`font-mono font-bold ${
+                          calculado.vonBuffada
+                            ? "text-emerald-400"
+                            : "text-white"
+                        }`}
+                      >
                         {fmtMod(calculado.vontade)}
                       </span>
-                    </div>
+                    </button>
                   </div>
                 </div>
               </section>
@@ -1606,6 +2052,113 @@ export function FichaPersonagemScreen() {
                   );
                 })}
               </div>
+
+              {/* Div dedicada exclusivamente para Magias de Buff (com busca e acesso rápido em cache) */}
+              <div className="mt-5 rounded-xl border border-zinc-800/90 bg-black/60 p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#f40034]">
+                    <BookOpen className="h-4 w-4" />
+                    Magias de Buff
+                  </h3>
+                  <span className="font-mono text-[10px] text-zinc-400">
+                    {Object.values(magiasBuffAtivas).filter(Boolean).length}{" "}
+                    ativa(s)
+                  </span>
+                </div>
+
+                {/* Acesso Rápido (Magias selecionadas salvas em cache) */}
+                {magiasBuffCacheIds.length > 0 && (
+                  <div className="mb-3 space-y-1.5">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                      Acesso Rápido (Cache)
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {magiasBuffCacheIds.map((id) => {
+                        const magia = todasMagiasBuffSistema.find(
+                          (m) => m.id === id
+                        );
+                        if (!magia) return null;
+                        const ativa = Boolean(magiasBuffAtivas[id]);
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => toggleMagiaBuff(id)}
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                              ativa
+                                ? "border-[#f40034] bg-[#f40034]/20 text-white shadow-[0_0_16px_-4px_rgba(244,0,52,0.8)]"
+                                : "border-zinc-800 bg-[#121216] text-zinc-300 hover:border-[#f40034]/40 hover:text-white"
+                            }`}
+                          >
+                            {magia.nome_pt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Barra de pesquisa de todas as magias de buff do sistema */}
+                <div className="relative mb-3">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={buscaMagiaBuff}
+                    onChange={(e) => setBuscaMagiaBuff(e.target.value)}
+                    placeholder="Pesquisar magia de buff (ex.: Força do Touro, Escudo Arcano, Velocidade...)"
+                    className="h-10 w-full rounded-xl border border-zinc-800 bg-[#121216] pl-9 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#f40034] focus:outline-none"
+                  />
+                </div>
+
+                {todasMagiasBuffSistema.length === 0 ? (
+                  <p className="py-2 text-center text-xs text-zinc-500">
+                    Nenhuma magia de buff com modificadores cadastrada no banco.
+                  </p>
+                ) : (
+                  <div className="max-h-52 grid grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
+                    {todasMagiasBuffSistema
+                      .filter((m) => {
+                        const termo = buscaMagiaBuff.trim().toLowerCase();
+                        if (!termo) return true;
+                        return (
+                          m.nome_pt.toLowerCase().includes(termo) ||
+                          m.nome_en.toLowerCase().includes(termo)
+                        );
+                      })
+                      .slice(0, 30)
+                      .map((magia) => {
+                        const ativa = Boolean(magiasBuffAtivas[magia.id]);
+                        const resumoMods = (
+                          magia.regra_json?.modificadores ?? []
+                        )
+                          .map((m) => `${m.alvo} (${m.formula})`)
+                          .join(", ");
+
+                        return (
+                          <button
+                            key={magia.id}
+                            type="button"
+                            onClick={() => toggleMagiaBuff(magia.id)}
+                            className={`rounded-xl border px-3 py-2 text-left transition-all cursor-pointer ${
+                              ativa
+                                ? "border-[#f40034] bg-[#f40034]/15 text-white shadow-[0_0_14px_-4px_rgba(244,0,52,0.7)]"
+                                : "border-zinc-800/80 bg-[#121216] text-zinc-300 hover:border-zinc-700"
+                            }`}
+                          >
+                            <p className="truncate text-xs font-bold">
+                              {magia.nome_pt}
+                            </p>
+                            {resumoMods && (
+                              <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
+                                {resumoMods}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
             </section>
           </div>
         )}
@@ -1614,23 +2167,82 @@ export function FichaPersonagemScreen() {
         {aba === "resumo" && (
           <div className="space-y-6">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              {ATRIBUTOS_LABEL.map(({ chave, sigla, nome }) => (
-                <div
-                  key={chave}
-                  className="rounded-2xl border border-[#202026] bg-[#09090b] p-4 text-center"
-                >
-                  <p className="font-mono text-xs font-bold text-[#f40034]">
-                    {sigla}
-                  </p>
-                  <p className="mt-1 font-mono text-3xl font-black tabular-nums text-white">
-                    {calculado.atributosTotais[chave]}
-                  </p>
-                  <p className="mt-1 inline-block rounded-lg bg-black px-2.5 py-0.5 font-mono text-sm font-bold text-[#f40034]">
-                    {fmtMod(calculado.mods[chave])}
-                  </p>
-                  <p className="mt-1.5 text-[11px] text-zinc-500">{nome}</p>
-                </div>
-              ))}
+              {ATRIBUTOS_LABEL.map(({ chave, sigla, nome }) => {
+                const buffVal = calculado.modsBuffAtrib[chave];
+                const buffado = buffVal !== 0;
+
+                return (
+                  <button
+                    key={chave}
+                    type="button"
+                    onClick={() =>
+                      setAuditoriaModal({
+                        titulo: `Atributo: ${nome} (${sigla})`,
+                        total: `${calculado.atributosTotais[chave]} (${fmtMod(calculado.mods[chave])})`,
+                        itens: [
+                          {
+                            fonte: "Base",
+                            valor: personagem.atributos_base?.[chave] ?? 10,
+                          },
+                          ...(calculado.modsRaciais[chave] !== 0
+                            ? [
+                                {
+                                  fonte: "Raça",
+                                  valor: calculado.modsRaciais[chave],
+                                },
+                              ]
+                            : []),
+                          ...(calculado.melhoriasNivel[chave] !== 0
+                            ? [
+                                {
+                                  fonte: "Melhorias de Nível",
+                                  valor: calculado.melhoriasNivel[chave],
+                                },
+                              ]
+                            : []),
+                          ...(buffVal !== 0
+                            ? [
+                                {
+                                  fonte: "Buffs / Magias Ativas",
+                                  valor: buffVal,
+                                  buff: true,
+                                },
+                              ]
+                            : []),
+                        ],
+                      })
+                    }
+                    className={`rounded-2xl border p-4 text-center transition-all cursor-pointer ${
+                      buffado
+                        ? "border-emerald-500/60 bg-emerald-500/10 shadow-[0_0_20px_-8px_rgba(16,185,129,0.6)]"
+                        : "border-[#202026] bg-[#09090b] hover:border-[#f40034]/50"
+                    }`}
+                  >
+                    <p
+                      className={`font-mono text-xs font-bold ${
+                        buffado ? "text-emerald-400" : "text-[#f40034]"
+                      }`}
+                    >
+                      {sigla}
+                    </p>
+                    <p
+                      className={`mt-1 font-mono text-3xl font-black tabular-nums ${
+                        buffado ? "text-emerald-300" : "text-white"
+                      }`}
+                    >
+                      {calculado.atributosTotais[chave]}
+                    </p>
+                    <p
+                      className={`mt-1 inline-block rounded-lg bg-black px-2.5 py-0.5 font-mono text-sm font-bold ${
+                        buffado ? "text-emerald-400" : "text-[#f40034]"
+                      }`}
+                    >
+                      {fmtMod(calculado.mods[chave])}
+                    </p>
+                    <p className="mt-1.5 text-[11px] text-zinc-500">{nome}</p>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="rounded-2xl border border-[#202026] bg-[#09090b] p-5 text-sm">
@@ -1697,11 +2309,34 @@ export function FichaPersonagemScreen() {
                   ? calculado.penArmaduraTotal
                   : 0;
                 const total = grad + modA + pen;
+                const periciaBuffada = calculado.modsBuffAtrib[p.atributo] !== 0;
 
                 return (
-                  <div
+                  <button
                     key={p.id}
-                    className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-[#121216] px-3 py-2.5 text-xs"
+                    type="button"
+                    onClick={() =>
+                      setAuditoriaModal({
+                        titulo: `Perícia: ${p.nome}`,
+                        total: fmtMod(total),
+                        itens: [
+                          { fonte: "Graduações", valor: grad },
+                          {
+                            fonte: `Mod. ${p.atributo.slice(0, 3).toUpperCase()}`,
+                            valor: modA,
+                            buff: periciaBuffada,
+                          },
+                          ...(pen < 0
+                            ? [{ fonte: "Penalidade de Armadura", valor: pen }]
+                            : []),
+                        ],
+                      })
+                    }
+                    className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left text-xs transition-all cursor-pointer ${
+                      periciaBuffada
+                        ? "border-emerald-500/50 bg-emerald-500/10"
+                        : "border-zinc-800/80 bg-[#121216] hover:border-[#f40034]/40"
+                    }`}
                   >
                     <div>
                       <p className="font-medium text-white">{p.nome}</p>
@@ -1710,10 +2345,14 @@ export function FichaPersonagemScreen() {
                         {grad} grad{pen < 0 ? ` • ${pen} arm` : ""}
                       </p>
                     </div>
-                    <span className="font-mono text-sm font-bold text-[#f40034]">
+                    <span
+                      className={`font-mono text-sm font-bold ${
+                        periciaBuffada ? "text-emerald-400" : "text-[#f40034]"
+                      }`}
+                    >
                       {fmtMod(total)}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -2488,6 +3127,78 @@ export function FichaPersonagemScreen() {
             );
           })()}
       </main>
+
+      {/* Pop-up personalizado de Auditoria Matemática (breakdown de bônus) */}
+      {auditoriaModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-4 backdrop-blur-sm sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="titulo-auditoria-modal"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#202026] bg-[#09090b] p-5 shadow-[0_0_50px_-15px_rgba(244,0,52,0.45)]">
+            <div className="mb-4 flex items-center justify-between border-b border-zinc-800 pb-3">
+              <div>
+                <h2
+                  id="titulo-auditoria-modal"
+                  className="text-sm font-bold text-white"
+                >
+                  {auditoriaModal.titulo}
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Detalhamento da soma de efeitos
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuditoriaModal(null)}
+                aria-label="Fechar"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-900 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {auditoriaModal.itens.map((item, idx) => (
+                <div
+                  key={idx}
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${
+                    item.ignorado
+                      ? "border-zinc-800/60 bg-black/40 text-zinc-500 line-through"
+                      : item.buff
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                        : "border-zinc-800 bg-[#121216] text-zinc-200"
+                  }`}
+                >
+                  <span>
+                    {item.fonte}
+                    {item.ignorado && (
+                      <span className="ml-1.5 text-[10px] no-underline text-zinc-500">
+                        (sobreposto)
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono font-bold">
+                    {item.fonte === "Base"
+                      ? item.valor
+                      : fmtMod(item.valor)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 flex items-center justify-between rounded-xl border border-[#f40034]/40 bg-[#f40034]/10 px-3.5 py-2.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+                Total
+              </span>
+              <span className="font-mono text-lg font-black text-white">
+                {auditoriaModal.total}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Pop-up de Rolagem de Ataque (d20) & Dano da Arma */}
       {armaModalId &&
